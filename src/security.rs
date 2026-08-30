@@ -89,7 +89,17 @@ pub fn contained_media_path(root: &Path, title: &str, suffix: &str) -> io::Resul
 /// Resolve tools only through absolute PATH entries. This prevents an empty or
 /// relative PATH entry from executing a program planted in the working directory.
 pub fn external_command(name: &str) -> Command {
-    Command::new(external_command_path(name).unwrap_or_else(|| missing_executable_path(name)))
+    let mut command =
+        Command::new(external_command_path(name).unwrap_or_else(|| missing_executable_path(name)));
+    if name == "yt-dlp" {
+        // YouTube increasingly requires a per-video GVS Proof-of-Origin token.
+        // The recommended bgutil provider supplies those tokens for mweb.
+        command.args([
+            "--extractor-args",
+            "youtube:player_client=mweb;fetch_pot=always",
+        ]);
+    }
+    command
 }
 
 pub fn cancellable_status(mut command: Command, cancelled: &AtomicBool) -> io::Result<ExitStatus> {

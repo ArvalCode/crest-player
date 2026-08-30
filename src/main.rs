@@ -49,8 +49,10 @@ use player::Player;
 use ratatui::Terminal;
 use ratatui::prelude::CrosstermBackend;
 use recommendations::{Recommendation, youtube_mix_recommendation};
-use search::{playable_audio_file, search_youtube};
-use security::{contained_media_path, external_command, valid_youtube_id};
+use search::search_youtube;
+use security::{
+    MAX_METADATA_BYTES, bounded_output, contained_media_path, external_command, valid_youtube_id,
+};
 use std::io::{self, BufWriter, Write};
 use std::time::{Duration, Instant};
 use ui_with_player::ui_with_player;
@@ -171,6 +173,7 @@ struct DownloadFinished {
     duration: Option<Duration>,
     autoplay: bool,
     success: bool,
+    error: Option<String>,
 }
 
 fn next_stream_queue_path() -> String {
@@ -211,10 +214,14 @@ fn queue_youtube_download(
 
     let sender = sender.clone();
     let title = title.to_string();
-    let download_path = queue_path.clone();
     std::thread::spawn(move || {
-        let success = (0..3).any(|_| {
-            let _ = std::fs::remove_file(&download_path);
+        let mut errors = Vec::new();
+        let mut resolved = None;
+        for format in [
+            "bestaudio/best",
+            "best[protocol*=m3u8]/bestaudio/best",
+            "best",
+        ] {
             let mut command = external_command("yt-dlp");
             command.args([
                 "--ignore-config",
@@ -226,35 +233,52 @@ fn queue_youtube_download(
                 "5",
                 "--no-playlist",
                 "-f",
-                "bestaudio/best",
-                "-x",
-                "--audio-format",
-                "mp3",
-                "--force-overwrites",
-                "-o",
-                &download_path,
+                format,
+                "--no-download",
+                "--print",
+                "%(duration)s\t%(url)s",
                 &url,
             ]);
-            command
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-                && playable_audio_file(std::path::Path::new(&download_path))
-        });
-        if !success {
-            let _ = std::fs::remove_file(&download_path);
+            match bounded_output(command, MAX_METADATA_BYTES) {
+                Ok(output) if output.status.success() => {
+                    let line = String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .find(|line| line.contains('\t'))
+                        .map(str::to_string);
+                    if let Some(line) = line
+                        && let Some((duration, media_url)) = line.split_once('\t')
+                        && security::valid_media_url(media_url)
+                    {
+                        let duration = duration
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                            .map(Duration::from_secs_f64);
+                        resolved = Some((media_url.to_string(), duration));
+                        break;
+                    }
+                    errors.push(format!("format {format} returned no playable URL"));
+                }
+                Ok(output) => errors.push(format!(
+                    "format {format} resolution exited with {}",
+                    output.status
+                )),
+                Err(error) => errors.push(format!("could not start yt-dlp: {error}")),
+            }
         }
+
+        let success = resolved.is_some();
+        let (playback_path, duration) = resolved.unwrap_or_else(|| (queue_path.clone(), None));
 
         let _ = sender.send(DownloadFinished {
             title,
             queue_path,
-            playback_path: download_path,
+            playback_path,
             youtube_url: url,
-            duration: None,
+            duration,
             autoplay,
             success,
+            error: (!success).then(|| errors.join("; ")),
         });
     });
 }
@@ -296,7 +320,14 @@ fn process_download_completions(
             } else {
                 player.queue.remove(index);
                 player.download_failed(&download.queue_path);
-                app.error = Some(format!("Failed to download {}", download.title));
+                app.error = Some(format!(
+                    "Failed to download {}: {}",
+                    download.title,
+                    download
+                        .error
+                        .as_deref()
+                        .unwrap_or("unknown downloader error")
+                ));
             }
             changed = true;
         } else {

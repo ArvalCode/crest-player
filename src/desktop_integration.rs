@@ -11,6 +11,10 @@ const PATH_BLOCK_END: &str = "# <<< crest-player command <<<";
 #[cfg(target_os = "linux")]
 const ICON: &[u8] =
     include_bytes!("../packaging/linux/icons/io.github.ArvalCode.CrestPlayer-512.png");
+#[cfg(target_os = "linux")]
+const POT_SERVICE: &str = include_str!("../packaging/linux/crest-player-pot-provider.service");
+#[cfg(target_os = "linux")]
+const POT_PROVIDER_VERSION: &str = "1.3.2";
 
 #[cfg(target_os = "linux")]
 pub fn install() -> Result<(), String> {
@@ -27,6 +31,7 @@ pub fn install() -> Result<(), String> {
     create_parent(&icon)?;
     install_executable(&executable, &installed_executable)?;
     ensure_command_on_path(&home)?;
+    install_youtube_provider(&home)?;
 
     let quoted_executable = shell_single_quote(&installed_executable.to_string_lossy());
     let launcher_contents = format!(
@@ -66,6 +71,7 @@ pub fn install() -> Result<(), String> {
     println!("Executable:    {}", installed_executable.display());
     println!("Desktop entry: {}", desktop.display());
     println!("Icon:          {}", icon.display());
+    println!("YouTube PO-token provider: installed and running");
     println!("The crest-player command is available in newly opened terminals.");
     println!("If it does not appear immediately, log out and back in once.");
     Ok(())
@@ -74,6 +80,7 @@ pub fn install() -> Result<(), String> {
 #[cfg(target_os = "linux")]
 pub fn remove() -> Result<(), String> {
     let home = dirs::home_dir().ok_or_else(|| "could not locate the home directory".to_string())?;
+    remove_youtube_provider(&home)?;
     for path in user_integration_paths(&home) {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
@@ -92,7 +99,11 @@ pub fn remove() -> Result<(), String> {
 #[cfg(target_os = "linux")]
 pub fn paths() -> Vec<std::path::PathBuf> {
     dirs::home_dir()
-        .map(|home| user_integration_paths(&home).into_iter().collect())
+        .map(|home| {
+            let mut paths: Vec<_> = user_integration_paths(&home).into_iter().collect();
+            paths.extend(youtube_provider_paths(&home));
+            paths
+        })
         .unwrap_or_default()
 }
 
@@ -352,6 +363,145 @@ fn refresh_linux_desktop_caches(home: &Path) {
             .arg(icons)
             .status();
     }
+}
+
+#[cfg(target_os = "linux")]
+fn install_youtube_provider(home: &Path) -> Result<(), String> {
+    use std::io::Read as _;
+
+    for dependency in ["git", "deno", "systemctl"] {
+        if crate::security::external_command_path(dependency).is_none() {
+            return Err(format!(
+                "YouTube setup requires {dependency}; install it and rerun --install-desktop"
+            ));
+        }
+    }
+
+    let provider = home.join(".local/share/crest-player/bgutil-ytdlp-pot-provider");
+    if !provider.join("server/src/main.ts").is_file() {
+        create_parent(&provider)?;
+        let status = crate::security::external_command("git")
+            .args(["clone", "--single-branch", "--branch", POT_PROVIDER_VERSION])
+            .arg("https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git")
+            .arg(&provider)
+            .status()
+            .map_err(|error| format!("could not start the PO-token provider download: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "could not download PO-token provider {POT_PROVIDER_VERSION}"
+            ));
+        }
+    }
+
+    let server_source = provider.join("server/src/main.ts");
+    let source = std::fs::read_to_string(&server_source)
+        .map_err(|error| format!("could not read {}: {error}", server_source.display()))?;
+    let source = source
+        .replace("host: \"::\"", "host: \"127.0.0.1\"")
+        .replace(
+            "Started POT server (v${VERSION}) on on address [::]:${PORT_NUMBER}",
+            "Started POT server (v${VERSION}) on address 127.0.0.1:${PORT_NUMBER}",
+        );
+    std::fs::write(&server_source, source)
+        .map_err(|error| format!("could not secure {}: {error}", server_source.display()))?;
+
+    let server = provider.join("server");
+    let status = crate::security::external_command("deno")
+        .args(["install", "--allow-scripts=npm:canvas", "--frozen"])
+        .current_dir(&server)
+        .status()
+        .map_err(|error| format!("could not install PO-token provider dependencies: {error}"))?;
+    if !status.success() {
+        return Err("could not install PO-token provider dependencies".to_string());
+    }
+
+    let plugin = home.join(".config/yt-dlp/plugins/bgutil-ytdlp-pot-provider.zip");
+    create_parent(&plugin)?;
+    let plugin_url = format!(
+        "https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/download/{POT_PROVIDER_VERSION}/bgutil-ytdlp-pot-provider.zip"
+    );
+    let response = reqwest::blocking::get(plugin_url)
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| format!("could not download the yt-dlp PO-token plugin: {error}"))?;
+    let mut limited = response.take(4 * 1024 * 1024 + 1);
+    let mut archive = Vec::new();
+    std::io::Read::read_to_end(&mut limited, &mut archive)
+        .map_err(|error| format!("could not read the yt-dlp PO-token plugin: {error}"))?;
+    if archive.len() > 4 * 1024 * 1024 || !archive.starts_with(b"PK") {
+        return Err("the yt-dlp PO-token plugin download was invalid".to_string());
+    }
+    std::fs::write(&plugin, archive)
+        .map_err(|error| format!("could not install {}: {error}", plugin.display()))?;
+
+    let service = home.join(".config/systemd/user/crest-player-pot-provider.service");
+    create_parent(&service)?;
+    std::fs::write(&service, POT_SERVICE)
+        .map_err(|error| format!("could not install {}: {error}", service.display()))?;
+    for arguments in [
+        &["--user", "daemon-reload"][..],
+        &[
+            "--user",
+            "enable",
+            "--now",
+            "crest-player-pot-provider.service",
+        ][..],
+    ] {
+        let status = crate::security::external_command("systemctl")
+            .args(arguments)
+            .status()
+            .map_err(|error| format!("could not configure the PO-token service: {error}"))?;
+        if !status.success() {
+            return Err("could not enable the PO-token service".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn youtube_provider_paths(home: &Path) -> [PathBuf; 3] {
+    [
+        home.join(".local/share/crest-player/bgutil-ytdlp-pot-provider"),
+        home.join(".config/yt-dlp/plugins/bgutil-ytdlp-pot-provider.zip"),
+        home.join(".config/systemd/user/crest-player-pot-provider.service"),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+fn remove_youtube_provider(home: &Path) -> Result<(), String> {
+    if crate::security::external_command_path("systemctl").is_some() {
+        let status = crate::security::external_command("systemctl")
+            .args([
+                "--user",
+                "disable",
+                "--now",
+                "crest-player-pot-provider.service",
+            ])
+            .status()
+            .map_err(|error| format!("could not stop the PO-token service: {error}"))?;
+        // systemctl returns a failure when the unit was never installed. That
+        // must not prevent removal of the remaining application-owned paths.
+        let _ = status;
+    }
+
+    let [provider, plugin, service] = youtube_provider_paths(home);
+    remove_file_if_present_linux(&plugin)?;
+    remove_file_if_present_linux(&service)?;
+    match std::fs::remove_dir_all(&provider) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("could not remove {}: {error}", provider.display())),
+    }
+
+    if crate::security::external_command_path("systemctl").is_some() {
+        let status = crate::security::external_command("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status()
+            .map_err(|error| format!("could not refresh the user service manager: {error}"))?;
+        if !status.success() {
+            return Err("could not refresh the user service manager".to_string());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

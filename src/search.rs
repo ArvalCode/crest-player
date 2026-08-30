@@ -76,34 +76,52 @@ pub fn download_audio(
     let _ = std::fs::remove_file(&source_path);
     let _ = std::fs::remove_file(&audio_part_path);
     let result = (|| {
-        let mut source_command = external_command("yt-dlp");
-        source_command.args([
-                "--ignore-config",
-                "--socket-timeout",
-                "10",
-                "--retries",
-                "3",
-                "--fragment-retries",
-                "10",
-                "--force-overwrites",
-                "--no-playlist",
-                "-f",
-                "bestvideo[vcodec^=avc1][height<=720]+bestaudio/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
-                "--merge-output-format",
-                "mkv",
-                "--remux-video",
-                "mkv",
-                "-o",
-                source,
-                url,
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let source_status = cancellable_status(source_command, cancelled)
-            .map_err(|error| format!("could not start the source download: {error}"))?;
-        if !source_status.success() || !source_path.is_file() {
-            return Err(format!("the source download exited with {source_status}"));
+        let formats = [
+            "bestvideo[vcodec^=avc1][height<=720]+bestaudio/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+            "best[protocol*=m3u8][height<=720]/best[protocol*=m3u8]/best[height<=720]/best",
+        ];
+        let mut source_errors = Vec::new();
+        let mut downloaded = false;
+        for format in formats {
+            let _ = std::fs::remove_file(&source_path);
+            let mut source_command = external_command("yt-dlp");
+            source_command
+                .args([
+                    "--ignore-config",
+                    "--socket-timeout",
+                    "10",
+                    "--retries",
+                    "3",
+                    "--fragment-retries",
+                    "10",
+                    "--force-overwrites",
+                    "--no-playlist",
+                    "-f",
+                    format,
+                    "--merge-output-format",
+                    "mkv",
+                    "--remux-video",
+                    "mkv",
+                    "-o",
+                    source,
+                    url,
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let source_status = cancellable_status(source_command, cancelled)
+                .map_err(|error| format!("could not start the source download: {error}"))?;
+            if source_status.success() && source_path.is_file() {
+                downloaded = true;
+                break;
+            }
+            source_errors.push(format!("format {format} exited with {source_status}"));
+        }
+        if !downloaded {
+            return Err(format!(
+                "source download failed: {}",
+                source_errors.join("; ")
+            ));
         }
 
         let mut audio_command = external_command("ffmpeg");

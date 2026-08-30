@@ -15,6 +15,7 @@ use std::{
 
 const MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BUFFER_SECONDS: usize = 10;
+const INITIAL_BUFFER_SECONDS: usize = 2;
 const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HISTORY_SECONDS: u64 = 10;
 
@@ -388,6 +389,18 @@ impl VideoScreensaver {
                 if accelerated {
                     command.args(["-hwaccel", "auto"]);
                 }
+                if valid_media_url(direct_url.as_ref()) {
+                    command.args([
+                        "-rw_timeout",
+                        "5000000",
+                        "-reconnect",
+                        "1",
+                        "-reconnect_streamed",
+                        "1",
+                        "-reconnect_delay_max",
+                        "5",
+                    ]);
+                }
                 command.args([
                     "-i",
                     direct_url.as_ref(),
@@ -415,22 +428,44 @@ impl VideoScreensaver {
                     let _ = child.wait();
                     continue;
                 };
-                let mut pixels = vec![0; frame_size];
-                if stdout.read_exact(&mut pixels).is_err() {
+                let mut frame_index = 0u64;
+                let initial_buffer_frames = buffer_limit
+                    .min(usize::from(fps) * INITIAL_BUFFER_SECONDS)
+                    .max(1);
+                let mut initial_frames = Vec::with_capacity(initial_buffer_frames);
+                while initial_frames.len() < initial_buffer_frames
+                    && !worker_stop.load(Ordering::Relaxed)
+                {
+                    let mut pixels = vec![0; frame_size];
+                    if stdout.read_exact(&mut pixels).is_err() {
+                        break;
+                    }
+                    initial_frames.push(
+                        VideoFrame::new(
+                            width,
+                            height,
+                            pixels,
+                            synchronized_position
+                                + Duration::from_secs_f64(
+                                    frame_index as f64 / f64::from(fps),
+                                ),
+                        )
+                        .unwrap(),
+                    );
+                    frame_index = frame_index.saturating_add(1);
+                }
+                if initial_frames.is_empty() {
                     let _ = child.kill();
                     let _ = child.wait();
                     continue;
                 }
-                let mut frame_index = 0u64;
-                if sender
-                    .send(VideoFrame::new(width, height, pixels, synchronized_position).unwrap())
-                    .is_err()
-                {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return;
+                for frame in initial_frames {
+                    if sender.send(frame).is_err() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return;
+                    }
                 }
-                frame_index = frame_index.saturating_add(1);
                 while !worker_stop.load(Ordering::Relaxed) {
                     let mut pixels = vec![0; frame_size];
                     if stdout.read_exact(&mut pixels).is_err() {

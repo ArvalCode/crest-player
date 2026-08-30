@@ -218,9 +218,14 @@ fn installation_size(installation: &Installation) -> u64 {
         .into_iter()
         .collect::<HashSet<_>>()
         .iter()
-        .filter_map(|path| std::fs::metadata(path).ok())
-        .filter(|metadata| metadata.is_file())
-        .fold(0u64, |total, metadata| total.saturating_add(metadata.len()))
+        .fold(0u64, |total, path| {
+            let size = match std::fs::metadata(path) {
+                Ok(metadata) if metadata.is_file() => metadata.len(),
+                Ok(metadata) if metadata.is_dir() => directory_size(path),
+                _ => 0,
+            };
+            total.saturating_add(size)
+        })
 }
 
 fn media_size() -> u64 {

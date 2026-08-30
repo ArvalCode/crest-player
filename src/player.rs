@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const RECONNECT_OVERLAP: Duration = Duration::from_secs(5);
-const STREAM_READ_TIMEOUT_MICROS: &str = "5000000";
+const STREAM_READ_TIMEOUT_MICROS: &str = "30000000";
+const RECONNECT_STABLE_AFTER: Duration = Duration::from_secs(2);
 
 pub struct Player {
     pub child: Option<Child>,
@@ -22,6 +23,7 @@ pub struct Player {
     video_sources: HashMap<String, Arc<str>>,
     stream_durations: HashMap<String, Duration>,
     audio_retry_at: Option<Instant>,
+    audio_reconnected_at: Option<Instant>,
     cast_clock_calibrated: bool,
     #[cfg(feature = "casting")]
     caster: Caster,
@@ -42,6 +44,7 @@ impl Player {
             video_sources: HashMap::new(),
             stream_durations: HashMap::new(),
             audio_retry_at: None,
+            audio_reconnected_at: None,
             cast_clock_calibrated: false,
             #[cfg(feature = "casting")]
             caster: Caster::new(),
@@ -125,6 +128,7 @@ impl Player {
         self.title = Some(title.to_string());
         self.last_finished_title = None;
         self.audio_retry_at = None;
+        self.audio_reconnected_at = None;
         self.cast_clock_calibrated = false;
         self.status = "Playing".to_string();
         self.elapsed_before_start = Duration::default();
@@ -246,6 +250,7 @@ impl Player {
         self.elapsed_before_start = Duration::default();
         self.last_finished_title = None;
         self.audio_retry_at = None;
+        self.audio_reconnected_at = None;
         // Do not clear the queue here; only clear on quit
     }
 
@@ -324,11 +329,23 @@ impl Player {
                     self.elapsed_before_start =
                         self.elapsed_before_start.saturating_sub(RECONNECT_OVERLAP);
                     self.status = "Reconnecting audio...".to_string();
+                    self.audio_reconnected_at = None;
                     self.audio_retry_at = Some(Instant::now() + Duration::from_secs(2));
                     true
                 }
                 // The process is still running, but playback state did not change.
-                Ok(None) => false,
+                Ok(None) => {
+                    if self
+                        .audio_reconnected_at
+                        .is_some_and(|started| started.elapsed() >= RECONNECT_STABLE_AFTER)
+                    {
+                        self.audio_reconnected_at = None;
+                        self.status = "Playing".to_string();
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
         } else {
             if self.audio_retry_at.is_some() {
@@ -378,9 +395,10 @@ impl Player {
             Ok(child) => {
                 self.child = Some(child);
                 self.title = Some(title);
-                self.status = "Playing".to_string();
+                self.status = "Reconnecting audio...".to_string();
                 self.playback_started = Some(Instant::now());
                 self.audio_retry_at = None;
+                self.audio_reconnected_at = Some(Instant::now());
             }
             Err(_) => {
                 self.status = "Reconnecting audio...".to_string();
@@ -515,14 +533,44 @@ impl Player {
                 command.args(["-ss", seek]);
             }
             if valid_media_url(path) {
-                command.args(["-rw_timeout", STREAM_READ_TIMEOUT_MICROS]);
+                command.args([
+                    "-rw_timeout",
+                    STREAM_READ_TIMEOUT_MICROS,
+                    "-reconnect",
+                    "1",
+                    "-reconnect_at_eof",
+                    "1",
+                    "-reconnect_streamed",
+                    "1",
+                    "-reconnect_on_network_error",
+                    "1",
+                    "-reconnect_on_http_error",
+                    "4xx,5xx",
+                    "-reconnect_delay_max",
+                    "15",
+                ]);
             }
             command.args(["-re", "-i", path, "-map", "0:a:0", "-f", "null", "-"]);
             command
         } else {
             let mut command = external_command("ffplay");
             if valid_media_url(path) {
-                command.args(["-rw_timeout", STREAM_READ_TIMEOUT_MICROS]);
+                command.args([
+                    "-rw_timeout",
+                    STREAM_READ_TIMEOUT_MICROS,
+                    "-reconnect",
+                    "1",
+                    "-reconnect_at_eof",
+                    "1",
+                    "-reconnect_streamed",
+                    "1",
+                    "-reconnect_on_network_error",
+                    "1",
+                    "-reconnect_on_http_error",
+                    "4xx,5xx",
+                    "-reconnect_delay_max",
+                    "15",
+                ]);
             }
             if let Some(seek) = seek {
                 command.args(["-ss", seek]);

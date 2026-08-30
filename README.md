@@ -28,12 +28,14 @@ ASCII music-video display when left idle.
 
 ### Non-blocking downloads and interruption-free queued playback
 
-Search, temporary stream downloads, permanent downloads, lyrics, and video-cache
-builds run outside the input loop. Active jobs appear in a temporary **Download
-Queue** panel, which closes when the final job finishes. Queued YouTube tracks
-start only after their temporary MP3 is completely downloaded, avoiding playback
-interruptions from expiring or stalled remote media URLs. Permanent `Ctrl+L`
-downloads save an MP3 and build its reusable video cache.
+Search, stream resolution, permanent downloads, lyrics, and video-cache builds
+run outside the input loop. Active jobs appear in a temporary **Download Queue**
+panel, which closes when the final job finishes. Online tracks begin as soon as
+yt-dlp resolves a protected audio URL and FFplay has buffered enough data for
+stable playback; Crest Player no longer waits for a complete temporary MP3.
+FFplay reconnects short network interruptions without advancing the queue.
+Permanent `Ctrl+L` downloads still save and validate a complete MP3 and build its
+reusable video cache.
 
 Permanent downloads use a dedicated FIFO manager. The queue marks waiting songs
 as **Queued** and the single active song as **Downloading**. A job leaves the
@@ -62,12 +64,15 @@ library index.
 
 ### Smooth, clock-driven video
 
-Video decoding starts when audio playback begins, before Ambient appears. A
-background FFmpeg worker decodes up to ten seconds ahead while Crest Player keeps
-up to ten seconds of recent frames for backward seeking. Both sides are bounded
-by 64 MiB memory limits. Presentation follows the audio clock: obsolete frames
-are dropped instead of rendered in a catch-up burst, and future frames wait for
-their timestamp. Synchronized terminal updates reduce tearing.
+Video decoding starts when audio playback begins, before Ambient appears, and
+only when video is enabled. Online video is decoded progressively instead of
+being downloaded in full. The worker accumulates roughly two seconds of frames
+before exposing the live stream, then decodes up to ten seconds ahead while
+Crest Player keeps up to ten seconds of recent frames for backward seeking. Both
+sides are bounded by 64 MiB memory limits. Presentation follows the audio clock:
+obsolete frames are dropped instead of rendered in a catch-up burst, future
+frames wait for their timestamp, and short HTTP interruptions are reconnected.
+Synchronized terminal updates reduce tearing.
 
 Fixed 15, 24, 30, and 60 FPS modes are available. **AUTO** starts at 30 FPS and
 adapts to measured terminal-render cost. FFmpeg can use available CPU threads;
@@ -296,6 +301,56 @@ To run a prebuilt Crest Player executable, the client computer needs:
   terminal is recommended for smoother video rendering.
 - Internet access to YouTube for search and streaming, and to LRCLIB for online
   lyrics. Previously downloaded songs remain playable without network access.
+
+### YouTube PO-token provider
+
+YouTube increasingly requires a per-video Proof-of-Origin (PO) token for media
+downloads. Without one, search and lyrics may work while audio fails immediately
+with `HTTP Error 403: Forbidden`. Crest Player uses yt-dlp's `mweb` client so the
+recommended `bgutil-ytdlp-pot-provider` can supply these tokens. This setup does
+not require YouTube account cookies.
+
+On Linux, `crest-player --install-desktop` automatically installs the matching
+provider and plugin, restricts the provider to localhost, and enables its
+per-user service. Git, Deno 2 or newer, and systemd user services must be
+available. The following manual procedure is only a recovery path if automatic
+installation reports an error:
+
+```bash
+git clone --single-branch --branch 1.3.2 \
+  https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git \
+  ~/.local/share/crest-player/bgutil-ytdlp-pot-provider
+git -C ~/.local/share/crest-player/bgutil-ytdlp-pot-provider apply \
+  "$PWD/packaging/linux/bgutil-provider-localhost.patch"
+cd ~/.local/share/crest-player/bgutil-ytdlp-pot-provider/server
+deno install --allow-scripts=npm:canvas --frozen
+mkdir -p ~/.config/yt-dlp/plugins
+curl -fL \
+  https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/download/1.3.2/bgutil-ytdlp-pot-provider.zip \
+  -o ~/.config/yt-dlp/plugins/bgutil-ytdlp-pot-provider.zip
+```
+
+Install and start the included user service:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp packaging/linux/crest-player-pot-provider.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now crest-player-pot-provider.service
+```
+
+Verify that the service and plugin are available:
+
+```bash
+systemctl --user status crest-player-pot-provider.service
+yt-dlp -v --simulate --extractor-args 'youtube:player_client=mweb;fetch_pot=always' \
+  'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+```
+
+Verbose yt-dlp output should list `bgutil:http` under `PO Token Providers` and
+report that it retrieved a GVS token. The included service expects the provider
+to be patched to bind to localhost port 4416; provider 1.3.2 otherwise listens on
+all interfaces. Keep the provider and plugin versions matched when upgrading.
 - Write access to the current user's configuration and Music directories so the
   app can save settings, wallpaper data, the library index, MP3 files, and
   `.crestvid` video caches.
@@ -361,10 +416,10 @@ untrusted. Its main defenses are:
   only on files recorded in Crest Player's library index. Uninstallation accepts
   only recognized installation locations, explains its scope, and requires the
   user to type `REMOVE` before changing files.
-- **Least ambient activity:** Crest Player installs no background daemon,
-  service, scheduled task, registry entry, or inbound network listener. Media
-  helpers run with the same operating-system account and permissions as Crest
-  Player and end when playback or the application ends.
+- **Constrained token service:** on Linux, desktop installation enables a
+  per-user PO-token provider required by current YouTube media URLs. The bundled
+  setup patches it to listen only on `127.0.0.1:4416`; it is not reachable from
+  the LAN. Other media helpers end when playback or the application ends.
 
 These controls reduce attacks delivered through malicious metadata, URLs,
 filenames, oversized responses, altered cache/index files, or a hostile working
@@ -601,7 +656,9 @@ No output means the temporary Sonos server is closed.
   older releases stop working.
 - If a stream is interrupted, leave the player running while it shows
   **Reconnecting audio...**. It retries the unfinished song instead of advancing
-  the queue.
+  the queue. Network reads tolerate a 30-second stall, FFplay reconnects HTTP and
+  early-EOF failures internally, and Crest Player only returns the status to
+  **Playing** after the replacement process remains stable for two seconds.
 - If video is choppy but audio remains synchronized, use **AUTO** or a lower FPS,
   select **ASCII Fast**, lower Color Precision, enlarge the terminal font, or
   disable hardware decoding if the local FFmpeg build does not support it.
@@ -651,8 +708,9 @@ typing `REMOVE` before changing anything. Package installations are removed
 through `pacman`; on Linux, system package and `/usr/local` removals require
 `sudo`, while a per-user installation and personal data are removed as the
 current user.
-Application removal also deletes the per-user executable, launcher, desktop
-entry, and icon created by `--install-desktop`.
+Application removal also stops and disables the PO-token service and deletes its
+unit, provider checkout and dependencies, yt-dlp plugin archive, per-user
+executable, launcher, desktop entry, and icon created by `--install-desktop`.
 After successful removal, it reports the total amount of Crest Player storage
 removed in MiB.
 The command refuses to uninstall when run from a development checkout or an
@@ -665,9 +723,9 @@ The following steps remove the program and every file owned by Crest Player.
 Uninstalling only the executable intentionally leaves settings and downloaded
 music behind.
 
-Before uninstalling, quit Crest Player. Its systemd scope is transient and
-disappears when the player and its media helpers exit; Crest Player does not
-install a system service or background daemon.
+Before uninstalling, quit Crest Player. Its playback systemd scope is transient.
+The PO-token provider is a persistent per-user service; `crest-player --remove`
+stops, disables, and removes it during application removal.
 
 If the program still runs, remove downloaded media safely from inside it first:
 open **Settings**, choose **Delete All Known Songs/Videos**, and confirm. This

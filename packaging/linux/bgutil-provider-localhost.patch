@@ -1,0 +1,19 @@
+diff --git a/server/src/main.ts b/server/src/main.ts
+--- a/server/src/main.ts
++++ b/server/src/main.ts
+@@ -16,7 +16,7 @@
+     .listen(
+         {
+-            host: "::",
++            host: "127.0.0.1",
+             port: PORT_NUMBER,
+         },
+@@ -26,7 +26,7 @@
+                 );
+             } else {
+                 console.log(
+-                    `Started POT server (v${VERSION}) on on address [::]:${PORT_NUMBER}`,
++                    `Started POT server (v${VERSION}) on address 127.0.0.1:${PORT_NUMBER}`,
+                 );
+             }
+         },
