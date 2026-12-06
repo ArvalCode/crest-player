@@ -124,8 +124,6 @@ fn build_video_cache_inner(options: CacheBuildOptions<'_>) -> io::Result<()> {
         "error",
         "-fflags",
         "+genpts+discardcorrupt",
-        "-thread_queue_size",
-        "256",
         "-i",
         video_path,
     ]);

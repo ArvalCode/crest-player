@@ -379,8 +379,6 @@ impl VideoScreensaver {
                     "+genpts+discardcorrupt",
                     "-flags",
                     "+low_delay",
-                    "-thread_queue_size",
-                    "256",
                     "-sws_flags",
                     "bicubic",
                     "-ss",
