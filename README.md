@@ -306,9 +306,11 @@ To run a prebuilt Crest Player executable, the client computer needs:
 
 YouTube increasingly requires a per-video Proof-of-Origin (PO) token for media
 downloads. Without one, search and lyrics may work while audio fails immediately
-with `HTTP Error 403: Forbidden`. Crest Player uses yt-dlp's `mweb` client so the
-recommended `bgutil-ytdlp-pot-provider` can supply these tokens. This setup does
-not require YouTube account cookies.
+with `HTTP Error 403: Forbidden`. When the local `bgutil-ytdlp-pot-provider` is
+reachable, Crest Player uses yt-dlp's `mweb` client to request these tokens. If
+the provider is unavailable, Crest Player leaves client selection to yt-dlp so
+its other available clients can be tried. Installing the provider is recommended
+for the best compatibility and does not require YouTube account cookies.
 
 On Linux, `crest-player --install-desktop` automatically installs the matching
 provider and plugin, restricts the provider to localhost, and enables its

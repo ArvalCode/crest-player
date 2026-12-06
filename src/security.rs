@@ -92,14 +92,25 @@ pub fn external_command(name: &str) -> Command {
     let mut command =
         Command::new(external_command_path(name).unwrap_or_else(|| missing_executable_path(name)));
     if name == "yt-dlp" {
-        // YouTube increasingly requires a per-video GVS Proof-of-Origin token.
-        // The recommended bgutil provider supplies those tokens for mweb.
-        command.args([
-            "--extractor-args",
-            "youtube:player_client=mweb;fetch_pot=always",
-        ]);
+        command.args(youtube_extractor_args(youtube_pot_provider_available()));
     }
     command
+}
+
+fn youtube_pot_provider_available() -> bool {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 4416));
+    std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok()
+}
+
+fn youtube_extractor_args(provider_available: bool) -> &'static [&'static str] {
+    if provider_available {
+        &[
+            "--extractor-args",
+            "youtube:player_client=mweb;fetch_pot=always",
+        ]
+    } else {
+        &[]
+    }
 }
 
 pub fn cancellable_status(mut command: Command, cancelled: &AtomicBool) -> io::Result<ExitStatus> {
@@ -235,9 +246,21 @@ pub fn read_file_limited(path: impl AsRef<Path>, maximum: usize) -> io::Result<V
 mod tests {
     use super::{
         contained_media_path, safe_media_filename, sanitize_display_text, valid_media_url,
-        valid_youtube_id,
+        valid_youtube_id, youtube_extractor_args,
     };
     use std::path::Path;
+
+    #[test]
+    fn youtube_client_uses_pot_provider_only_when_available() {
+        assert_eq!(
+            youtube_extractor_args(true),
+            [
+                "--extractor-args",
+                "youtube:player_client=mweb;fetch_pot=always",
+            ]
+        );
+        assert!(youtube_extractor_args(false).is_empty());
+    }
 
     #[test]
     fn strips_terminal_control_and_bidi_sequences() {
