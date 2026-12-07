@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::symlink;
 #[cfg(any(target_os = "linux", windows))]
 use std::path::{Path, PathBuf};
 
@@ -19,9 +21,14 @@ const POT_PROVIDER_VERSION: &str = "1.3.2";
 #[cfg(target_os = "linux")]
 pub fn install() -> Result<(), String> {
     let home = dirs::home_dir().ok_or_else(|| "could not locate the home directory".to_string())?;
-    let executable = std::env::current_exe()
-        .and_then(|path| path.canonicalize())
-        .map_err(|error| format!("could not locate the Crest Player executable: {error}"))?;
+    let executable = package_managed_executable()
+        .or_else(|| {
+            std::env::current_exe()
+                .and_then(|path| path.canonicalize())
+                .ok()
+        })
+        .ok_or_else(|| "could not locate the Crest Player executable".to_string())?;
+    let package_managed = executable == Path::new("/usr/bin/crest-player");
 
     let [installed_executable, launcher, desktop, icon] = user_integration_paths(&home);
 
@@ -68,7 +75,16 @@ pub fn install() -> Result<(), String> {
     refresh_linux_desktop_caches(&home);
 
     println!("Crest Player desktop integration installed.");
-    println!("Executable:    {}", installed_executable.display());
+    if package_managed {
+        println!(
+            "Executable:    {} -> {}",
+            installed_executable.display(),
+            executable.display()
+        );
+        println!("Update Crest Player with your AUR helper; no binary copy is needed.");
+    } else {
+        println!("Executable:    {}", installed_executable.display());
+    }
     println!("Desktop entry: {}", desktop.display());
     println!("Icon:          {}", icon.display());
     println!("YouTube PO-token provider: installed and running");
@@ -217,6 +233,44 @@ fn install_executable(source: &Path, destination: &Path) -> Result<(), String> {
             format!("could not finish writing {}: {error}", temporary.display())
         })?;
         remove_file_if_present(destination)?;
+        std::fs::rename(&temporary, destination)
+            .map_err(|error| format!("could not install {}: {error}", destination.display()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn package_managed_executable() -> Option<PathBuf> {
+    let executable = Path::new("/usr/bin/crest-player");
+    if !executable.is_file() {
+        return None;
+    }
+    let output = crate::security::external_command("pacman")
+        .args(["-Qoq"])
+        .arg(executable)
+        .output()
+        .ok()?;
+    output.status.success().then(|| executable.to_path_buf())
+}
+
+#[cfg(target_os = "linux")]
+fn install_executable_symlink(source: &Path, destination: &Path) -> Result<(), String> {
+    if destination
+        .canonicalize()
+        .ok()
+        .as_deref()
+        .is_some_and(|installed| installed == source)
+    {
+        return Ok(());
+    }
+
+    let temporary = temporary_install_path(destination)?;
+    let result = (|| {
+        symlink(source, &temporary)
+            .map_err(|error| format!("could not link {}: {error}", temporary.display()))?;
         std::fs::rename(&temporary, destination)
             .map_err(|error| format!("could not install {}: {error}", destination.display()))
     })();
@@ -506,6 +560,9 @@ fn remove_youtube_provider(home: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn install_executable(source: &Path, destination: &Path) -> Result<(), String> {
+    if source == Path::new("/usr/bin/crest-player") {
+        return install_executable_symlink(source, destination);
+    }
     if destination
         .canonicalize()
         .ok()
@@ -658,8 +715,8 @@ fn desktop_exec_path(value: &str) -> String {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{
-        PATH_BLOCK_START, desktop_exec_path, ensure_command_on_path, remove_command_path_settings,
-        shell_single_quote,
+        PATH_BLOCK_START, desktop_exec_path, ensure_command_on_path, install_executable_symlink,
+        remove_command_path_settings, shell_single_quote,
     };
 
     #[test]
@@ -686,5 +743,37 @@ mod tests {
         let bashrc = std::fs::read_to_string(home.join(".bashrc")).unwrap();
         assert_eq!(bashrc, "# existing settings\n");
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn package_managed_install_replaces_a_copy_with_a_live_symlink() {
+        let root =
+            std::env::temp_dir().join(format!("crest-player-symlink-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("usr/bin/crest-player");
+        let destination = root.join("home/.local/bin/crest-player");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::write(&source, "current package binary").unwrap();
+        std::fs::write(&destination, "stale copied binary").unwrap();
+
+        install_executable_symlink(&source, &destination).unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&destination)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read(&destination).unwrap(),
+            b"current package binary"
+        );
+        std::fs::write(&source, "upgraded package binary").unwrap();
+        assert_eq!(
+            std::fs::read(&destination).unwrap(),
+            b"upgraded package binary"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

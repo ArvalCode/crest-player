@@ -1,4 +1,4 @@
-use crate::audio_spectrum::{AudioPipeline, SPECTRUM_BANDS};
+use crate::audio_spectrum::{AudioPipeline, SpectrumFrame};
 #[cfg(feature = "casting")]
 use crate::casting::{CastTarget, Caster};
 use crate::security::{external_command, sanitize_display_text_limited, valid_media_url};
@@ -451,7 +451,7 @@ impl Player {
                 .unwrap_or_default()
     }
 
-    pub fn spectrum_levels(&self) -> Option<[u8; SPECTRUM_BANDS]> {
+    pub fn spectrum_levels(&self) -> Option<SpectrumFrame> {
         self.audio_pipeline.as_ref().and_then(AudioPipeline::levels)
     }
 
@@ -615,6 +615,8 @@ impl Player {
         output.args([
             "-nodisp",
             "-autoexit",
+            "-sync",
+            "audio",
             "-f",
             "s16le",
             "-ar",

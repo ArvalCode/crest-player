@@ -486,7 +486,7 @@ fn handle_command_line() -> Result<bool, String> {
             println!("Options:");
             println!("  -h, --help         Show this help message and exit");
             println!(
-                "      --install-desktop  Install Crest Player and its per-user application launcher"
+                "      --install-desktop  Install or refresh the per-user command and application launcher"
             );
             println!("      --remove       Interactively remove Crest Player and its data");
             println!("      --storage      Show application and downloaded-media storage usage");

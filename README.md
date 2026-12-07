@@ -100,7 +100,7 @@ video.
 Video frames are sampled at terminal resolution and mapped to a colored ASCII
 ramp. **ASCII Detailed** adds dithering and texture; **ASCII Fast** favors speed.
 Color Precision balances terminal bandwidth against fidelity. Synchronized
-lyrics remain overlaid, with a compact 24-band spectrum above them when local
+lyrics remain overlaid, with a compact 48-band spectrum above them when local
 audio playback is active. The spectrum analyzes the same PCM stream sent to the
 audio player; it does not start a second decoder. Remote speaker casting keeps
 its independent playback clock and does not display local spectrum levels.
@@ -525,14 +525,19 @@ For a per-user launcher that does not require `sudo`, run:
 ./target/release/crest-player --install-desktop
 ```
 
-This installs the executable at `~/.local/bin/crest-player` along with the
-launcher, desktop entry, and icon under `~/.local`, without `sudo` or writes to
-`/usr/local`. The installer adds a marked, removable `~/.local/bin` PATH block
-to the current user's standard shell startup files, so `crest-player` is
+This installs the command at `~/.local/bin/crest-player` along with the launcher,
+desktop entry, and icon under `~/.local`, without `sudo` or writes to
+`/usr/local`. Standalone binaries are copied so their original location can be
+moved or deleted. If `/usr/bin/crest-player` is managed by pacman, the per-user
+command is instead linked to it, so package upgrades update the launched binary
+without keeping a stale copy. Update AUR installations with your AUR helper (for
+example, `yay -Syu crest-player-git`); `--install-desktop` does not bypass the
+package manager. The installer adds a marked, removable `~/.local/bin` PATH
+block to the current user's standard shell startup files, so `crest-player` is
 available in every newly opened terminal. Re-running the command updates the
-installed executable without duplicating that configuration. The desktop entry
-requests a dedicated terminal window for the player. If Crest Player does not
-appear in the application menu immediately, log out and back in.
+launcher without duplicating that configuration. The desktop entry requests a
+dedicated terminal window for the player. If Crest Player does not appear in the
+application menu immediately, log out and back in.
 
 The Arch package installs a **Crest Player** desktop entry that opens the app in
 a terminal. When a systemd user session is available, the launcher places Crest

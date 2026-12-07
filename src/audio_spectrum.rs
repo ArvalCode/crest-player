@@ -4,17 +4,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-pub const SPECTRUM_BANDS: usize = 24;
+pub const SPECTRUM_BANDS: usize = 48;
 const SAMPLE_RATE: f32 = 44_100.0;
 const WINDOW_SAMPLES: usize = 2_048;
 const CHANNELS: usize = 2;
 const BYTES_PER_SAMPLE: usize = 2;
 const PCM_BUFFER_BYTES: usize = WINDOW_SAMPLES * CHANNELS * BYTES_PER_SAMPLE;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpectrumFrame {
+    pub bands: [u8; SPECTRUM_BANDS],
+    pub peaks: [u8; SPECTRUM_BANDS],
+}
+
+impl Default for SpectrumFrame {
+    fn default() -> Self {
+        Self {
+            bands: [0; SPECTRUM_BANDS],
+            peaks: [0; SPECTRUM_BANDS],
+        }
+    }
+}
+
 pub struct AudioPipeline {
     decoder: Option<Child>,
     pump: Option<JoinHandle<()>>,
-    levels: Arc<Mutex<[u8; SPECTRUM_BANDS]>>,
+    levels: Arc<Mutex<SpectrumFrame>>,
     enabled: Arc<AtomicBool>,
 }
 
@@ -36,7 +51,7 @@ impl AudioPipeline {
             let _ = output.wait();
             return Err(io::Error::other("FFplay did not provide a PCM input pipe"));
         };
-        let levels = Arc::new(Mutex::new([0; SPECTRUM_BANDS]));
+        let levels = Arc::new(Mutex::new(SpectrumFrame::default()));
         let enabled = Arc::new(AtomicBool::new(false));
         let worker_levels = Arc::clone(&levels);
         let worker_enabled = Arc::clone(&enabled);
@@ -54,13 +69,10 @@ impl AudioPipeline {
         ))
     }
 
-    pub fn levels(&self) -> Option<[u8; SPECTRUM_BANDS]> {
-        self.enabled.load(Ordering::Relaxed).then(|| {
-            self.levels
-                .lock()
-                .map(|levels| *levels)
-                .unwrap_or([0; SPECTRUM_BANDS])
-        })
+    pub fn levels(&self) -> Option<SpectrumFrame> {
+        self.enabled
+            .load(Ordering::Relaxed)
+            .then(|| self.levels.lock().map(|frame| *frame).unwrap_or_default())
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -91,7 +103,7 @@ impl Drop for AudioPipeline {
 fn pump_pcm<R: Read, W: Write>(
     mut pcm: R,
     mut output: W,
-    levels: Arc<Mutex<[u8; SPECTRUM_BANDS]>>,
+    levels: Arc<Mutex<SpectrumFrame>>,
     enabled: Arc<AtomicBool>,
 ) {
     let mut buffer = [0_u8; PCM_BUFFER_BYTES];
@@ -112,6 +124,9 @@ fn pump_pcm<R: Read, W: Write>(
         }
         let complete_frames = bytes_read - bytes_read % (CHANNELS * BYTES_PER_SAMPLE);
         let analyze = enabled.load(Ordering::Relaxed);
+        if output.write_all(&buffer[..bytes_read]).is_err() {
+            break;
+        }
         if analyze && complete_frames > 0 {
             let samples = mono_samples(&buffer[..complete_frames]);
             let updated = analyzer.update(&samples);
@@ -121,11 +136,11 @@ fn pump_pcm<R: Read, W: Write>(
         } else if was_enabled && !analyze {
             analyzer.reset();
             if let Ok(mut current) = levels.lock() {
-                *current = [0; SPECTRUM_BANDS];
+                *current = SpectrumFrame::default();
             }
         }
         was_enabled = analyze;
-        if output.write_all(&buffer[..bytes_read]).is_err() || bytes_read < buffer.len() {
+        if bytes_read < buffer.len() {
             break;
         }
     }
@@ -143,18 +158,22 @@ fn mono_samples(pcm: &[u8]) -> Vec<f32> {
 
 struct SpectrumAnalyzer {
     smoothed: [f32; SPECTRUM_BANDS],
+    peaks: [u8; SPECTRUM_BANDS],
+    peak_holds: [u8; SPECTRUM_BANDS],
 }
 
 impl SpectrumAnalyzer {
     fn new() -> Self {
         Self {
             smoothed: [0.0; SPECTRUM_BANDS],
+            peaks: [0; SPECTRUM_BANDS],
+            peak_holds: [0; SPECTRUM_BANDS],
         }
     }
 
-    fn update(&mut self, samples: &[f32]) -> [u8; SPECTRUM_BANDS] {
-        let mut output = [0; SPECTRUM_BANDS];
-        for (index, level) in output.iter_mut().enumerate() {
+    fn update(&mut self, samples: &[f32]) -> SpectrumFrame {
+        let mut output = SpectrumFrame::default();
+        for index in 0..SPECTRUM_BANDS {
             let ratio = index as f32 / (SPECTRUM_BANDS - 1) as f32;
             let frequency = 55.0 * (10_000.0_f32 / 55.0).powf(ratio);
             let omega = std::f32::consts::TAU * frequency / SAMPLE_RATE;
@@ -178,19 +197,31 @@ impl SpectrumAnalyzer {
                 0.18
             };
             self.smoothed[index] += (target - self.smoothed[index]) * smoothing;
-            *level = (self.smoothed[index] * 255.0) as u8;
+            let level = (self.smoothed[index] * 255.0) as u8;
+            output.bands[index] = level;
+            if level >= self.peaks[index] {
+                self.peaks[index] = level;
+                self.peak_holds[index] = 7;
+            } else if self.peak_holds[index] > 0 {
+                self.peak_holds[index] -= 1;
+            } else {
+                self.peaks[index] = self.peaks[index].saturating_sub(16).max(level);
+            }
+            output.peaks[index] = self.peaks[index];
         }
         output
     }
 
     fn reset(&mut self) {
         self.smoothed = [0.0; SPECTRUM_BANDS];
+        self.peaks = [0; SPECTRUM_BANDS];
+        self.peak_holds = [0; SPECTRUM_BANDS];
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SPECTRUM_BANDS, SpectrumAnalyzer, mono_samples, pump_pcm};
+    use super::{SPECTRUM_BANDS, SpectrumAnalyzer, SpectrumFrame, mono_samples, pump_pcm};
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
 
@@ -210,10 +241,36 @@ mod tests {
         let mut analyzer = SpectrumAnalyzer::new();
         let levels = analyzer.update(&samples);
 
-        assert_eq!(levels.len(), SPECTRUM_BANDS);
-        let peak = levels.iter().copied().max().unwrap();
+        assert_eq!(levels.bands.len(), SPECTRUM_BANDS);
+        let peak = levels.bands.iter().copied().max().unwrap();
         assert!(peak > 100);
-        assert!(levels[11] > levels[0]);
+        assert!(levels.bands[22] > levels.bands[0]);
+        assert!(levels.peaks[22] >= levels.bands[22]);
+    }
+
+    #[test]
+    fn spectrum_peak_markers_hold_then_decay() {
+        let tone = (0..2048)
+            .map(|sample| (std::f32::consts::TAU * 440.0 * sample as f32 / 44_100.0).sin() * 0.8)
+            .collect::<Vec<_>>();
+        let silence = vec![0.0; tone.len()];
+        let mut analyzer = SpectrumAnalyzer::new();
+        let active = analyzer.update(&tone);
+        let peak_band = active
+            .bands
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, level)| *level)
+            .map(|(index, _)| index)
+            .unwrap();
+        let held_peak = active.peaks[peak_band];
+
+        let mut after_silence = active;
+        for _ in 0..12 {
+            after_silence = analyzer.update(&silence);
+        }
+
+        assert!(after_silence.peaks[peak_band] < held_peak);
     }
 
     #[test]
@@ -223,7 +280,7 @@ mod tests {
         pump_pcm(
             pcm.as_slice(),
             &mut output,
-            Arc::new(Mutex::new([0; SPECTRUM_BANDS])),
+            Arc::new(Mutex::new(SpectrumFrame::default())),
             Arc::new(AtomicBool::new(true)),
         );
 
