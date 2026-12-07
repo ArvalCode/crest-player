@@ -175,6 +175,7 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
     // Video always owns the complete terminal frame. Status, lyrics, and clock
     // are overlays and must never reduce its drawable cell area.
     let inner = area;
+    let show_spectrum = stage != IdleStage::Active && spectrum.is_some();
 
     let seconds = position.as_secs_f32();
     for y in 0..inner.height {
@@ -202,12 +203,6 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         }
     }
 
-    if stage != IdleStage::Active
-        && let Some(spectrum) = spectrum
-    {
-        draw_spectrum(frame, inner, &spectrum);
-    }
-
     // Lyrics are overlaid instead of taking layout space, preserving the video's
     // terminal-cell resolution and aspect ratio.
     if stage != IdleStage::Active
@@ -228,9 +223,10 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             .saturating_add(4)
             .min(inner.width as usize) as u16;
         let height = if next_line.is_some() { 2 } else { 1 };
+        let bottom_padding = if show_spectrum { 4 } else { 2 };
         let lyrics_area = Rect::new(
             inner.x + inner.width.saturating_sub(content_width) / 2,
-            inner.bottom().saturating_sub(height + 2),
+            inner.bottom().saturating_sub(height + bottom_padding),
             content_width,
             height,
         );
@@ -265,9 +261,10 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             position.as_secs() % 60
         );
         let width = label.chars().count().min(inner.width as usize) as u16;
+        let bottom_padding = if show_spectrum { 5 } else { 3 };
         let overlay = Rect::new(
             inner.x + inner.width.saturating_sub(width) / 2,
-            inner.y + inner.height.saturating_sub(3),
+            inner.bottom().saturating_sub(bottom_padding),
             width,
             1,
         );
@@ -279,37 +276,40 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         );
     } else if !has_synced_lyrics && inner.width >= 8 && inner.height > 0 {
         let clock = format!("{}:{:02}", position.as_secs() / 60, position.as_secs() % 60);
-        let clock_area = Rect::new(
-            inner.right().saturating_sub(7),
-            inner.bottom().saturating_sub(1),
-            6,
-            1,
-        );
+        let clock_y = if show_spectrum {
+            inner.bottom().saturating_sub(5)
+        } else {
+            inner.bottom().saturating_sub(1)
+        };
+        let clock_area = Rect::new(inner.right().saturating_sub(7), clock_y, 6, 1);
         frame.render_widget(
             Paragraph::new(clock).style(Style::default().fg(Color::Gray).bg(Color::Black)),
             clock_area,
         );
     }
+
+    if show_spectrum && let Some(spectrum) = spectrum {
+        draw_spectrum(frame, inner, &spectrum);
+    }
 }
 
 fn draw_spectrum(frame: &mut Frame, area: Rect, spectrum: &SpectrumFrame) {
-    const MAX_HEIGHT: u16 = 7;
-    if area.height < MAX_HEIGHT + 2 || area.width == 0 {
+    const MAX_HEIGHT: u16 = 2;
+    if area.height < MAX_HEIGHT + 1 || area.width == 0 {
         return;
     }
-    let band_count = usize::from(area.width).min(spectrum.bands.len());
-    let left = area.x + area.width.saturating_sub(band_count as u16) / 2;
-    let baseline = area.y + MAX_HEIGHT + 1;
+    let column_count = usize::from(area.width);
+    let baseline = area.bottom() - 1;
 
-    for column in 0..band_count {
-        let source = if band_count == 1 {
+    for column in 0..column_count {
+        let source = if column_count == 1 {
             0
         } else {
-            column * (spectrum.bands.len() - 1) / (band_count - 1)
+            column * (spectrum.bands.len() - 1) / (column_count - 1)
         };
         let height = (u16::from(spectrum.bands[source]) * MAX_HEIGHT).div_ceil(255);
         let peak_height = (u16::from(spectrum.peaks[source]) * MAX_HEIGHT).div_ceil(255);
-        let x = left + column as u16;
+        let x = area.x + column as u16;
 
         if let Some(cell) = frame.buffer_mut().cell_mut((x, baseline)) {
             cell.set_symbol("─")

@@ -1,0 +1,9 @@
+#!/bin/sh
+
+application=/usr/bin/crest-player
+if command -v systemd-run >/dev/null 2>&1 \
+	&& systemctl --user show-environment >/dev/null 2>&1; then
+	exec systemd-run --user --scope --quiet --unit="crest-player-$$" \
+		--description="Crest Player" "$application" "$@"
+fi
+exec "$application" "$@"
