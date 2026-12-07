@@ -11,7 +11,8 @@ ASCII music-video display when left idle.
 - Share one queue across streaming and downloaded-only modes.
 - Show synchronized lyrics, YouTube-caption fallback, and optional Japanese romaji.
 - Overlay current and upcoming lyrics during Ambient and Cinema playback.
-- Render music videos as fast ASCII, detailed dithered ASCII, or true-color pixels.
+- Render music videos as fast ASCII, detailed dithered ASCII, or true-color pixels,
+  with a compact audio spectrum during the video screensaver.
 - Choose 15, 24, 30, or 60 FPS, or adaptive **AUTO** mode.
 - Predecode ten seconds of video, retain ten seconds of history, and drop late frames.
 - Use optional hardware decoding with automatic software fallback.
@@ -31,9 +32,10 @@ ASCII music-video display when left idle.
 Search, stream resolution, permanent downloads, lyrics, and video-cache builds
 run outside the input loop. Active jobs appear in a temporary **Download Queue**
 panel, which closes when the final job finishes. Online tracks begin as soon as
-yt-dlp resolves a protected audio URL and FFplay has buffered enough data for
-stable playback; Crest Player no longer waits for a complete temporary MP3.
-FFplay reconnects short network interruptions without advancing the queue.
+yt-dlp resolves a protected audio URL and FFmpeg starts decoding it into a PCM
+pipe; Crest Player forwards the same samples to FFplay while measuring spectrum
+levels, without waiting for a complete temporary MP3. FFmpeg reconnects short
+network interruptions without advancing the queue.
 Permanent `Ctrl+L` downloads still save and validate a complete MP3 and build its
 reusable video cache.
 
@@ -98,7 +100,10 @@ video.
 Video frames are sampled at terminal resolution and mapped to a colored ASCII
 ramp. **ASCII Detailed** adds dithering and texture; **ASCII Fast** favors speed.
 Color Precision balances terminal bandwidth against fidelity. Synchronized
-lyrics remain overlaid.
+lyrics remain overlaid, with a compact 24-band spectrum above them when local
+audio playback is active. The spectrum analyzes the same PCM stream sent to the
+audio player; it does not start a second decoder. Remote speaker casting keeps
+its independent playback clock and does not display local spectrum levels.
 
 Adjust terminal font size to trade speed for detail: smaller text increases video
 resolution; larger text renders faster. Common shortcuts are `Ctrl+Shift++` and

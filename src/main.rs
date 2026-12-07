@@ -1,4 +1,5 @@
 mod app;
+mod audio_spectrum;
 #[cfg(feature = "casting")]
 mod casting;
 mod desktop_integration;
@@ -910,6 +911,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if idle_mode.update(app.idle_video_enabled && playback_keeps_idle_view) {
                 needs_redraw = true;
             }
+            player.set_spectrum_enabled(idle_mode.is_visible());
             let screen = terminal.size()?;
             let video_preloading = idle_mode.should_preload_video(player.status == "Playing");
             video_screensaver.update(
@@ -942,6 +944,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 video_frame: video_screensaver.frame(),
                                 render_mode: app.idle_video_render_mode,
                                 color_precision: app.color_precision,
+                                spectrum: player.spectrum_levels(),
                                 synced_lyrics: if app.lyrics_enabled
                                     && app.live_sync_enabled
                                     && app.lyrics_synced

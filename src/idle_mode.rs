@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::audio_spectrum::SPECTRUM_BANDS;
 use crate::video_screensaver::VideoFrame;
 use ratatui::{
     Frame,
@@ -150,6 +151,7 @@ pub struct IdleRenderState<'a> {
     pub render_mode: VideoRenderMode,
     pub color_precision: ColorPrecision,
     pub synced_lyrics: Option<(String, Option<String>)>,
+    pub spectrum: Option<[u8; SPECTRUM_BANDS]>,
 }
 
 pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
@@ -161,6 +163,7 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         render_mode,
         color_precision,
         synced_lyrics,
+        spectrum,
     } = state;
     let has_synced_lyrics = synced_lyrics.is_some();
     let area = frame.area();
@@ -197,6 +200,12 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
                 cell.set_symbol(symbol).set_style(style);
             }
         }
+    }
+
+    if stage != IdleStage::Active
+        && let Some(spectrum) = spectrum
+    {
+        draw_spectrum(frame, inner, &spectrum);
     }
 
     // Lyrics are overlaid instead of taking layout space, preserving the video's
@@ -280,6 +289,35 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             Paragraph::new(clock).style(Style::default().fg(Color::Gray).bg(Color::Black)),
             clock_area,
         );
+    }
+}
+
+fn draw_spectrum(frame: &mut Frame, area: Rect, levels: &[u8; SPECTRUM_BANDS]) {
+    const MAX_HEIGHT: u16 = 5;
+    const CELLS_PER_BAND: u16 = 2;
+    if area.height < MAX_HEIGHT + 1 {
+        return;
+    }
+    let band_count = usize::from(area.width / CELLS_PER_BAND).min(SPECTRUM_BANDS);
+    let width = band_count as u16 * CELLS_PER_BAND;
+    let left = area.x + area.width.saturating_sub(width) / 2;
+    let bottom = area.y + MAX_HEIGHT;
+
+    for (index, level) in levels.iter().take(band_count).enumerate() {
+        let height = (u16::from(*level) * MAX_HEIGHT).div_ceil(255);
+        let red = (index * 255 / SPECTRUM_BANDS.saturating_sub(1)) as u8;
+        let green = (190 * (SPECTRUM_BANDS - 1 - index) / SPECTRUM_BANDS.saturating_sub(1)) as u8;
+        let color = Color::Rgb(red, green, 32);
+        for column in 0..CELLS_PER_BAND {
+            for row in 0..height {
+                let x = left + index as u16 * CELLS_PER_BAND + column;
+                let y = bottom - row;
+                if let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
+                    cell.set_symbol("█")
+                        .set_style(Style::default().fg(color).bg(Color::Black));
+                }
+            }
+        }
     }
 }
 
