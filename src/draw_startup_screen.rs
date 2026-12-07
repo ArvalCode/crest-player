@@ -1,5 +1,6 @@
 use crate::idle_mode::{ColorPrecision, VideoRenderMode, draw_video_frame};
 use crate::wallpaper::HomeWallpaper;
+use qrcode::{Color as QrModuleColor, QrCode};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -23,6 +24,7 @@ pub struct StartupScreenState<'a> {
     pub home_wallpaper: Option<&'a HomeWallpaper>,
     pub playback: (Option<&'a str>, &'a str),
     pub party_notice: Option<&'a str>,
+    pub party_url: Option<&'a str>,
 }
 
 pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>) {
@@ -37,6 +39,7 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
         home_wallpaper,
         playback,
         party_notice,
+        party_url,
     } = state;
     let (settings_page, selected) = page;
     let (lyrics_enabled, live_sync_enabled, pronunciations_enabled) = lyric_settings;
@@ -81,10 +84,19 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
         r"                                                                                 ",
     ];
 
-    let art: Vec<Line> = flamingo
-        .iter()
-        .map(|&l| Line::from(Span::styled(l, Style::default().fg(Color::Red))))
-        .collect();
+    let art: Vec<Line> = if let Some(url) = party_url {
+        party_qr_lines(url).unwrap_or_else(|| {
+            flamingo
+                .iter()
+                .map(|&line| Line::from(Span::styled(line, Style::default().fg(Color::Red))))
+                .collect()
+        })
+    } else {
+        flamingo
+            .iter()
+            .map(|&line| Line::from(Span::styled(line, Style::default().fg(Color::Red))))
+            .collect()
+    };
 
     let options = if settings_page {
         vec![
@@ -260,7 +272,10 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
         .map(|notice| format!("{notice}  ·  {hint_text}"))
         .unwrap_or(hint_text);
 
-    if !settings_page && let Some(wallpaper) = home_wallpaper {
+    if !settings_page
+        && party_url.is_none()
+        && let Some(wallpaper) = home_wallpaper
+    {
         draw_wallpaper_home(f, wallpaper, option_lines, hint_text);
         return;
     }
@@ -316,6 +331,59 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
 
     let hint = Paragraph::new(hint_text).alignment(Alignment::Center);
     f.render_widget(hint, layout[4]);
+}
+
+fn party_qr_lines(url: &str) -> Option<Vec<Line<'static>>> {
+    const QUIET_ZONE: usize = 4;
+    let code = QrCode::new(url.as_bytes()).ok()?;
+    let module_width = code.width();
+    let width = module_width + QUIET_ZONE * 2;
+    let mut lines = vec![Line::from(Span::styled(
+        "Scan to join Party Mode",
+        Style::default().fg(Color::White).bg(Color::Black),
+    ))];
+
+    for cell_y in (0..width).step_by(2) {
+        let mut modules = Vec::with_capacity(width);
+        for x in 0..width {
+            let module_color = |y: usize| {
+                let inside_code = x >= QUIET_ZONE
+                    && x < QUIET_ZONE + module_width
+                    && y >= QUIET_ZONE
+                    && y < QUIET_ZONE + module_width;
+                if inside_code && code[(x - QUIET_ZONE, y - QUIET_ZONE)] == QrModuleColor::Dark {
+                    Color::Black
+                } else {
+                    Color::White
+                }
+            };
+            let top = module_color(cell_y);
+            let bottom = if cell_y + 1 < width {
+                module_color(cell_y + 1)
+            } else {
+                Color::White
+            };
+            modules.push(Span::styled("▀", Style::default().fg(top).bg(bottom)));
+        }
+        lines.push(Line::from(modules));
+    }
+    Some(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::party_qr_lines;
+    use qrcode::QrCode;
+
+    #[test]
+    fn party_qr_includes_quiet_zone_and_full_width_rows() {
+        let url = "http://192.168.1.42:8765";
+        let qr_width = QrCode::new(url.as_bytes()).unwrap().width() + 8;
+        let lines = party_qr_lines(url).unwrap();
+
+        assert_eq!(lines.len(), 1 + qr_width.div_ceil(2));
+        assert!(lines[1..].iter().all(|line| line.spans.len() == qr_width));
+    }
 }
 
 fn draw_wallpaper_home(

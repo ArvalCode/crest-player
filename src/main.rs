@@ -654,6 +654,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         home_wallpaper: app.home_wallpaper.as_ref(),
                         playback: (player.title.as_deref(), player.status.as_str()),
                         party_notice: party_notice.as_deref(),
+                        party_url: party_server.as_ref().map(|server| server.url.as_str()),
                     },
                 )
             })?;
