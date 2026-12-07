@@ -1,6 +1,5 @@
 use std::time::{Duration, Instant};
 
-use crate::audio_spectrum::SpectrumFrame;
 use crate::video_screensaver::VideoFrame;
 use ratatui::{
     Frame,
@@ -151,7 +150,6 @@ pub struct IdleRenderState<'a> {
     pub render_mode: VideoRenderMode,
     pub color_precision: ColorPrecision,
     pub synced_lyrics: Option<(String, Option<String>)>,
-    pub spectrum: Option<SpectrumFrame>,
 }
 
 pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
@@ -163,7 +161,6 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         render_mode,
         color_precision,
         synced_lyrics,
-        spectrum,
     } = state;
     let has_synced_lyrics = synced_lyrics.is_some();
     let area = frame.area();
@@ -175,7 +172,6 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
     // Video always owns the complete terminal frame. Status, lyrics, and clock
     // are overlays and must never reduce its drawable cell area.
     let inner = area;
-    let show_spectrum = stage != IdleStage::Active && spectrum.is_some();
 
     let seconds = position.as_secs_f32();
     for y in 0..inner.height {
@@ -223,10 +219,9 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             .saturating_add(4)
             .min(inner.width as usize) as u16;
         let height = if next_line.is_some() { 2 } else { 1 };
-        let bottom_padding = if show_spectrum { 4 } else { 2 };
         let lyrics_area = Rect::new(
             inner.x + inner.width.saturating_sub(content_width) / 2,
-            inner.bottom().saturating_sub(height + bottom_padding),
+            inner.bottom().saturating_sub(height + 2),
             content_width,
             height,
         );
@@ -261,10 +256,9 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             position.as_secs() % 60
         );
         let width = label.chars().count().min(inner.width as usize) as u16;
-        let bottom_padding = if show_spectrum { 5 } else { 3 };
         let overlay = Rect::new(
             inner.x + inner.width.saturating_sub(width) / 2,
-            inner.bottom().saturating_sub(bottom_padding),
+            inner.y + inner.height.saturating_sub(3),
             width,
             1,
         );
@@ -276,62 +270,16 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         );
     } else if !has_synced_lyrics && inner.width >= 8 && inner.height > 0 {
         let clock = format!("{}:{:02}", position.as_secs() / 60, position.as_secs() % 60);
-        let clock_y = if show_spectrum {
-            inner.bottom().saturating_sub(5)
-        } else {
-            inner.bottom().saturating_sub(1)
-        };
-        let clock_area = Rect::new(inner.right().saturating_sub(7), clock_y, 6, 1);
+        let clock_area = Rect::new(
+            inner.right().saturating_sub(7),
+            inner.bottom().saturating_sub(1),
+            6,
+            1,
+        );
         frame.render_widget(
             Paragraph::new(clock).style(Style::default().fg(Color::Gray).bg(Color::Black)),
             clock_area,
         );
-    }
-
-    if show_spectrum && let Some(spectrum) = spectrum {
-        draw_spectrum(frame, inner, &spectrum);
-    }
-}
-
-fn draw_spectrum(frame: &mut Frame, area: Rect, spectrum: &SpectrumFrame) {
-    const MAX_HEIGHT: u16 = 2;
-    if area.height < MAX_HEIGHT + 1 || area.width == 0 {
-        return;
-    }
-    let column_count = usize::from(area.width);
-    let baseline = area.bottom() - 1;
-
-    for column in 0..column_count {
-        let source = if column_count == 1 {
-            0
-        } else {
-            column * (spectrum.bands.len() - 1) / (column_count - 1)
-        };
-        let height = (u16::from(spectrum.bands[source]) * MAX_HEIGHT).div_ceil(255);
-        let peak_height = (u16::from(spectrum.peaks[source]) * MAX_HEIGHT).div_ceil(255);
-        let x = area.x + column as u16;
-
-        if let Some(cell) = frame.buffer_mut().cell_mut((x, baseline)) {
-            cell.set_symbol("─")
-                .set_style(Style::default().fg(Color::Rgb(20, 86, 100)));
-        }
-        for row in 0..height {
-            let color = match row {
-                0..=1 => Color::Rgb(48, 225, 220),
-                2..=4 => Color::Rgb(135, 245, 120),
-                _ => Color::Rgb(255, 158, 72),
-            };
-            if let Some(cell) = frame.buffer_mut().cell_mut((x, baseline - 1 - row)) {
-                cell.set_symbol("█")
-                    .set_style(Style::default().fg(color).bg(Color::Black));
-            }
-        }
-        if peak_height > 0
-            && let Some(cell) = frame.buffer_mut().cell_mut((x, baseline - peak_height))
-        {
-            cell.set_symbol("━")
-                .set_style(Style::default().fg(Color::Rgb(255, 105, 190)));
-        }
     }
 }
 
