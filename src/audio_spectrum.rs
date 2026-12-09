@@ -10,6 +10,8 @@ const WINDOW_SAMPLES: usize = 2_048;
 const CHANNELS: usize = 2;
 const BYTES_PER_SAMPLE: usize = 2;
 const PCM_BUFFER_BYTES: usize = WINDOW_SAMPLES * CHANNELS * BYTES_PER_SAMPLE;
+const ATTACK_SMOOTHING: f32 = 0.9;
+const RELEASE_SMOOTHING: f32 = 0.55;
 
 pub struct AudioPipeline {
     decoder: Option<Child>,
@@ -170,9 +172,9 @@ impl SpectrumAnalyzer {
             let decibels = 20.0 * amplitude.max(1e-8).log10();
             let target = ((decibels + 72.0) / 54.0).clamp(0.0, 1.0);
             let smoothing = if target > self.smoothed[index] {
-                0.55
+                ATTACK_SMOOTHING
             } else {
-                0.18
+                RELEASE_SMOOTHING
             };
             self.smoothed[index] += (target - self.smoothed[index]) * smoothing;
             *level = (self.smoothed[index] * 255.0) as u8;
@@ -200,6 +202,23 @@ mod tests {
         let levels = analyzer.update(&samples);
         assert!(levels.iter().copied().max().unwrap() > 100);
         assert!(levels[11] > levels[0]);
+    }
+
+    #[test]
+    fn spectrum_attack_and_release_respond_within_one_window() {
+        let tone = (0..2_048)
+            .map(|sample| (std::f32::consts::TAU * 440.0 * sample as f32 / SAMPLE_RATE).sin() * 0.8)
+            .collect::<Vec<_>>();
+        let silence = vec![0.0; 2_048];
+        let mut analyzer = SpectrumAnalyzer::new();
+
+        let active = analyzer.update(&tone);
+        let peak = active.iter().copied().max().unwrap();
+        let released = analyzer.update(&silence);
+        let released_peak = released.iter().copied().max().unwrap();
+
+        assert!(peak > 180);
+        assert!(released_peak < peak / 2);
     }
 
     #[test]

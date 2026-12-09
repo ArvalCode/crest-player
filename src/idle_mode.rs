@@ -204,6 +204,10 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         }
     }
 
+    if show_spectrum && let Some(spectrum) = spectrum.as_ref() {
+        draw_spectrum(frame, inner, spectrum);
+    }
+
     // Lyrics are overlaid instead of taking layout space, preserving the video's
     // terminal-cell resolution and aspect ratio.
     if stage != IdleStage::Active
@@ -224,11 +228,7 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             .saturating_add(4)
             .min(inner.width as usize) as u16;
         let height = if next_line.is_some() { 2 } else { 1 };
-        let bottom_padding = if show_spectrum {
-            spectrum_height + 3
-        } else {
-            2
-        };
+        let bottom_padding = if show_spectrum { 1 } else { 2 };
         let lyrics_area = Rect::new(
             inner.x + inner.width.saturating_sub(content_width) / 2,
             inner.bottom().saturating_sub(height + bottom_padding),
@@ -239,19 +239,13 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             current_line,
             Style::default()
                 .fg(Color::Yellow)
-                .bg(Color::Black)
                 .add_modifier(ratatui::style::Modifier::BOLD),
         )];
         if let Some(next_line) = next_line {
-            lyric_lines.push(Line::styled(
-                next_line,
-                Style::default().fg(Color::Gray).bg(Color::Black),
-            ));
+            lyric_lines.push(Line::styled(next_line, Style::default().fg(Color::Gray)));
         }
         frame.render_widget(
-            Paragraph::new(lyric_lines)
-                .alignment(Alignment::Center)
-                .style(Style::default().bg(Color::Black)),
+            Paragraph::new(lyric_lines).alignment(Alignment::Center),
             lyrics_area,
         );
     }
@@ -297,10 +291,6 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             Paragraph::new(clock).style(Style::default().fg(Color::Gray).bg(Color::Black)),
             clock_area,
         );
-    }
-
-    if show_spectrum && let Some(spectrum) = spectrum.as_ref() {
-        draw_spectrum(frame, inner, spectrum);
     }
 }
 
