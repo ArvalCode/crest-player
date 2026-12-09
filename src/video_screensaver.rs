@@ -352,7 +352,7 @@ impl VideoScreensaver {
             }
 
             let filter = format!(
-                "fps={fps}:round=near,scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,crop={width}:{height}"
+                "fps={fps}:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease:flags=bicubic,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
             );
             // Account for URL resolution time so video starts at the audio clock's
             // current position rather than where it was when the worker spawned.

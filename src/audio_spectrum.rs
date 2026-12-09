@@ -12,6 +12,9 @@ const BYTES_PER_SAMPLE: usize = 2;
 const PCM_BUFFER_BYTES: usize = WINDOW_SAMPLES * CHANNELS * BYTES_PER_SAMPLE;
 const ATTACK_SMOOTHING: f32 = 0.9;
 const RELEASE_SMOOTHING: f32 = 0.55;
+const DISPLAY_FLOOR_DB: f32 = -45.0;
+const DISPLAY_RANGE_DB: f32 = 60.0;
+const CONTRAST_CURVE: f32 = 1.15;
 
 pub struct AudioPipeline {
     decoder: Option<Child>,
@@ -170,7 +173,8 @@ impl SpectrumAnalyzer {
                 .max(0.0);
             let amplitude = power.sqrt() * 2.0 / samples.len().max(1) as f32;
             let decibels = 20.0 * amplitude.max(1e-8).log10();
-            let target = ((decibels + 72.0) / 54.0).clamp(0.0, 1.0);
+            let normalized = ((decibels - DISPLAY_FLOOR_DB) / DISPLAY_RANGE_DB).clamp(0.0, 1.0);
+            let target = normalized.powf(CONTRAST_CURVE);
             let smoothing = if target > self.smoothed[index] {
                 ATTACK_SMOOTHING
             } else {
@@ -217,8 +221,30 @@ mod tests {
         let released = analyzer.update(&silence);
         let released_peak = released.iter().copied().max().unwrap();
 
-        assert!(peak > 180);
+        assert!(peak > 100);
         assert!(released_peak < peak / 2);
+    }
+
+    #[test]
+    fn louder_audio_produces_a_more_distinct_spectrum_level() {
+        let tone = |amplitude: f32| {
+            (0..2_048)
+                .map(|sample| {
+                    (std::f32::consts::TAU * 440.0 * sample as f32 / SAMPLE_RATE).sin() * amplitude
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut loud_analyzer = SpectrumAnalyzer::new();
+        let mut quiet_analyzer = SpectrumAnalyzer::new();
+        let loud = loud_analyzer.update(&tone(0.8));
+        let quiet = quiet_analyzer.update(&tone(0.08));
+
+        let loud_peak = loud.iter().copied().max().unwrap();
+        let quiet_peak = quiet.iter().copied().max().unwrap();
+        assert!(
+            loud_peak > quiet_peak.saturating_add(70),
+            "loud peak {loud_peak}, quiet peak {quiet_peak}"
+        );
     }
 
     #[test]

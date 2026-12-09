@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 pub const HOME_OPTION_COUNT: usize = 4;
-pub const SETTINGS_OPTION_COUNT: usize = 15;
+pub const SETTINGS_OPTION_COUNT: usize = 16;
 pub const DELETE_MEDIA_SETTING: usize = SETTINGS_OPTION_COUNT - 3;
 pub const RESET_WALLPAPER_SETTING: usize = SETTINGS_OPTION_COUNT - 2;
 pub const REMOVE_APPLICATION_SETTING: usize = SETTINGS_OPTION_COUNT - 1;
@@ -18,6 +18,8 @@ pub struct StartupScreenState<'a> {
     pub lyric_settings: (bool, bool, bool),
     pub video_settings: (bool, VideoRenderMode, ColorPrecision, u16, bool),
     pub spectrum_visualizer_enabled: bool,
+    pub spectrum_rgb: [u8; 3],
+    pub spectrum_rgb_edit: Option<&'a str>,
     pub autoplay_enabled: bool,
     pub discord_presence_enabled: bool,
     pub discord_presence_configured: bool,
@@ -34,6 +36,8 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
         lyric_settings,
         video_settings,
         spectrum_visualizer_enabled,
+        spectrum_rgb,
+        spectrum_rgb_edit,
         autoplay_enabled,
         discord_presence_enabled,
         discord_presence_configured,
@@ -98,6 +102,20 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
             .iter()
             .map(|&line| Line::from(Span::styled(line, Style::default().fg(Color::Red))))
             .collect()
+    };
+
+    let spectrum_rgb_label = if let Some(edit) = spectrum_rgb_edit {
+        format!("Spectrum RGB: [{edit}_]")
+    } else {
+        format!(
+            "Spectrum RGB: {}, {}, {}",
+            spectrum_rgb[0], spectrum_rgb[1], spectrum_rgb[2]
+        )
+    };
+    let spectrum_rgb_description = if spectrum_rgb_edit.is_some() {
+        "Type R,G,B (0-255), Enter applies, Esc cancels."
+    } else {
+        "Set the spectrum bar color using red, green, and blue values from 0 to 255."
     };
 
     let options = if settings_page {
@@ -172,6 +190,7 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
                 },
                 "Overlay a smooth live frequency spectrum along the bottom of idle video.",
             ),
+            (spectrum_rgb_label.as_str(), spectrum_rgb_description),
             (
                 if autoplay_enabled {
                     "Autoplay: ON"

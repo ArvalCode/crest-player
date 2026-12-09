@@ -151,6 +151,7 @@ pub struct IdleRenderState<'a> {
     pub render_mode: VideoRenderMode,
     pub color_precision: ColorPrecision,
     pub spectrum: Option<[u8; SPECTRUM_BANDS]>,
+    pub spectrum_rgb: [u8; 3],
     pub synced_lyrics: Option<(String, Option<String>)>,
 }
 
@@ -163,6 +164,7 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         render_mode,
         color_precision,
         spectrum,
+        spectrum_rgb,
         synced_lyrics,
     } = state;
     let has_synced_lyrics = synced_lyrics.is_some();
@@ -205,7 +207,7 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
     }
 
     if show_spectrum && let Some(spectrum) = spectrum.as_ref() {
-        draw_spectrum(frame, inner, spectrum);
+        draw_spectrum(frame, inner, spectrum, spectrum_rgb);
     }
 
     // Lyrics are overlaid instead of taking layout space, preserving the video's
@@ -294,14 +296,14 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
     }
 }
 
-fn draw_spectrum(frame: &mut Frame, area: Rect, bands: &[u8; SPECTRUM_BANDS]) {
+fn draw_spectrum(frame: &mut Frame, area: Rect, bands: &[u8; SPECTRUM_BANDS], rgb: [u8; 3]) {
     if area.width < 2 || area.height < 2 {
         return;
     }
 
     let baseline = area.bottom() - 1;
-    let bar_color = Color::Rgb(35, 213, 127);
-    let baseline_color = Color::Rgb(18, 74, 51);
+    let bar_color = Color::Rgb(rgb[0], rgb[1], rgb[2]);
+    let baseline_color = Color::Rgb(rgb[0] / 2, rgb[1] / 3, rgb[2] / 2);
     for x in 0..area.width {
         if let Some(cell) = frame.buffer_mut().cell_mut((area.x + x, baseline)) {
             cell.set_symbol("─")
@@ -309,22 +311,36 @@ fn draw_spectrum(frame: &mut Frame, area: Rect, bands: &[u8; SPECTRUM_BANDS]) {
         }
     }
 
-    let max_height = usize::from(spectrum_height(area));
-    for x in (0..area.width).step_by(2) {
-        let level = interpolated_level(bands, x, area.width);
+    let max_height = usize::from(spectrum_peak_height(area));
+    let half_width = area.width.div_ceil(2);
+    for x in (0..half_width).step_by(2) {
+        let mirror_x = area.width - 1 - x;
+        let level = symmetric_level(bands, x, area.width);
         let half_rows = usize::from(level) * max_height * 2 / usize::from(u8::MAX);
         let full_rows = half_rows / 2;
         for row in 0..full_rows {
             let y = baseline.saturating_sub(row as u16);
             if let Some(cell) = frame.buffer_mut().cell_mut((area.x + x, y)) {
-                cell.set_symbol("▌")
+                cell.set_symbol(if mirror_x == x { "█" } else { "▌" })
+                    .set_style(Style::default().fg(bar_color).bg(Color::Black));
+            }
+            if mirror_x != x
+                && let Some(cell) = frame.buffer_mut().cell_mut((area.x + mirror_x, y))
+            {
+                cell.set_symbol("▐")
                     .set_style(Style::default().fg(bar_color).bg(Color::Black));
             }
         }
         if half_rows % 2 == 1 {
             let y = baseline.saturating_sub(full_rows as u16 + 1);
             if let Some(cell) = frame.buffer_mut().cell_mut((area.x + x, y)) {
-                cell.set_symbol("▖")
+                cell.set_symbol(if mirror_x == x { "▄" } else { "▖" })
+                    .set_style(Style::default().fg(bar_color).bg(Color::Black));
+            }
+            if mirror_x != x
+                && let Some(cell) = frame.buffer_mut().cell_mut((area.x + mirror_x, y))
+            {
+                cell.set_symbol("▗")
                     .set_style(Style::default().fg(bar_color).bg(Color::Black));
             }
         }
@@ -339,6 +355,14 @@ fn spectrum_height(area: Rect) -> u16 {
     ((u32::from(area.height) * 18 + 50) / 100).clamp(1, u32::from(available_height)) as u16
 }
 
+fn spectrum_peak_height(area: Rect) -> u16 {
+    let overlay_height = spectrum_height(area);
+    let available_height = area.height.saturating_sub(1);
+    (u32::from(overlay_height) * 140)
+        .div_ceil(100)
+        .min(u32::from(available_height)) as u16
+}
+
 fn interpolated_level(bands: &[u8; SPECTRUM_BANDS], x: u16, width: u16) -> u8 {
     if width <= 1 {
         return bands[0];
@@ -348,6 +372,12 @@ fn interpolated_level(bands: &[u8; SPECTRUM_BANDS], x: u16, width: u16) -> u8 {
     let high = (low + 1).min(SPECTRUM_BANDS - 1);
     let fraction = position - low as f32;
     (f32::from(bands[low]) * (1.0 - fraction) + f32::from(bands[high]) * fraction).round() as u8
+}
+
+fn symmetric_level(bands: &[u8; SPECTRUM_BANDS], x: u16, width: u16) -> u8 {
+    let half_width = width.div_ceil(2);
+    let mirrored_x = x.min(width.saturating_sub(1).saturating_sub(x));
+    interpolated_level(bands, mirrored_x, half_width)
 }
 
 pub fn draw_video_frame(
@@ -442,7 +472,10 @@ fn pixel_color(x: u16, y: u16, area: Rect, time: f32) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorPrecision, VideoRenderMode, interpolated_level, spectrum_height};
+    use super::{
+        ColorPrecision, VideoRenderMode, interpolated_level, spectrum_height, spectrum_peak_height,
+        symmetric_level,
+    };
     use ratatui::layout::Rect;
     use ratatui::style::Color;
 
@@ -453,10 +486,41 @@ mod tests {
     }
 
     #[test]
+    fn spectrum_peaks_are_forty_percent_taller_than_the_overlay_height() {
+        assert_eq!(spectrum_peak_height(Rect::new(0, 0, 80, 24)), 6);
+        assert_eq!(spectrum_peak_height(Rect::new(0, 0, 120, 50)), 13);
+    }
+
+    #[test]
     fn spectrum_interpolates_between_frequency_bands() {
         let mut bands = [0; super::SPECTRUM_BANDS];
         bands[super::SPECTRUM_BANDS / 2] = 255;
         assert_eq!(interpolated_level(&bands, 1, 3), 128);
+    }
+
+    #[test]
+    fn spectrum_mirrors_levels_around_the_center() {
+        let mut bands = [0; super::SPECTRUM_BANDS];
+        for (index, band) in bands.iter_mut().enumerate() {
+            *band = (index * 5) as u8;
+        }
+
+        assert_eq!(
+            symmetric_level(&bands, 8, 80),
+            symmetric_level(&bands, 71, 80)
+        );
+        assert_eq!(
+            symmetric_level(&bands, 39, 80),
+            symmetric_level(&bands, 40, 80)
+        );
+        assert_eq!(
+            symmetric_level(&bands, 8, 81),
+            symmetric_level(&bands, 72, 81)
+        );
+        assert_eq!(
+            symmetric_level(&bands, 40, 81),
+            symmetric_level(&bands, 40, 81)
+        );
     }
 
     #[test]

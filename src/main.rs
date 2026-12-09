@@ -83,6 +83,16 @@ fn handle_cast_command(input: &str, player: &mut Player) -> Option<String> {
     }
 }
 
+fn parse_spectrum_rgb(value: &str) -> Option<[u8; 3]> {
+    let channels = value
+        .split(',')
+        .map(str::trim)
+        .map(str::parse::<u8>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    channels.try_into().ok()
+}
+
 struct FramePacer {
     fps: u16,
     configured_fps: u16,
@@ -570,6 +580,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut startup_selected = 0; // 0 = stream+downloaded, 1 = downloaded only
     let mut settings_selected = 0;
+    let mut spectrum_rgb_edit: Option<String> = None;
     let mut removal_requested = false;
     #[cfg(feature = "casting")]
     let mut speakers_page = false;
@@ -650,6 +661,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             app.hardware_acceleration_enabled,
                         ),
                         spectrum_visualizer_enabled: app.spectrum_visualizer_enabled,
+                        spectrum_rgb: app.spectrum_rgb,
+                        spectrum_rgb_edit: spectrum_rgb_edit.as_deref(),
                         autoplay_enabled: app.autoplay_enabled,
                         discord_presence_enabled: app.discord_presence_enabled,
                         discord_presence_configured: discord_presence::is_configured(),
@@ -706,6 +719,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         {
                             speakers_page = false;
                             speaker_discovery = None;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if settings_page && let Some(edit) = &mut spectrum_rgb_edit {
+                    match key.code {
+                        KeyCode::Char(character)
+                            if (character.is_ascii_digit() || character == ',')
+                                && edit.len() < 11 =>
+                        {
+                            edit.push(character);
+                        }
+                        KeyCode::Backspace => {
+                            edit.pop();
+                        }
+                        KeyCode::Enter => {
+                            if let Some(rgb) = parse_spectrum_rgb(edit) {
+                                app.spectrum_rgb = rgb;
+                                spectrum_rgb_edit = None;
+                                app.error = None;
+                                save_settings(&app);
+                            } else {
+                                app.error = Some("Enter exactly three RGB values from 0 to 255, separated by commas.".to_string());
+                            }
+                        }
+                        KeyCode::Esc => {
+                            spectrum_rgb_edit = None;
+                            app.error = None;
                         }
                         _ => {}
                     }
@@ -806,9 +848,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         !app.spectrum_visualizer_enabled;
                                 }
                                 9 => {
-                                    app.autoplay_enabled = !app.autoplay_enabled;
+                                    spectrum_rgb_edit = Some(String::new());
                                 }
                                 10 => {
+                                    app.autoplay_enabled = !app.autoplay_enabled;
+                                }
+                                11 => {
                                     if discord_presence::is_configured() {
                                         app.discord_presence_enabled =
                                             !app.discord_presence_enabled;
@@ -821,7 +866,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         );
                                     }
                                 }
-                                11 => {
+                                12 => {
                                     #[cfg(feature = "casting")]
                                     {
                                         speakers_page = true;
@@ -955,6 +1000,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 render_mode: app.idle_video_render_mode,
                                 color_precision: app.color_precision,
                                 spectrum,
+                                spectrum_rgb: app.spectrum_rgb,
                                 synced_lyrics: if app.lyrics_enabled
                                     && app.live_sync_enabled
                                     && app.lyrics_synced
@@ -1650,9 +1696,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod frame_pacer_tests {
-    use super::{FramePacer, even_cache_dimension, library_download_path, next_stream_queue_path};
+    use super::{
+        FramePacer, even_cache_dimension, library_download_path, next_stream_queue_path,
+        parse_spectrum_rgb,
+    };
     use std::collections::HashSet;
     use std::time::Duration;
+
+    #[test]
+    fn parses_spectrum_rgb_triplets_with_byte_range_validation() {
+        assert_eq!(parse_spectrum_rgb("35, 213, 127"), Some([35, 213, 127]));
+        assert_eq!(parse_spectrum_rgb("256,0,0"), None);
+        assert_eq!(parse_spectrum_rgb("1,2"), None);
+        assert_eq!(parse_spectrum_rgb("1,2,3,4"), None);
+    }
 
     #[test]
     fn fixed_fps_never_adapts() {
