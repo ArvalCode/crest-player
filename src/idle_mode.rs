@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::audio_spectrum::SPECTRUM_BANDS;
 use crate::video_screensaver::VideoFrame;
 use ratatui::{
     Frame,
@@ -149,6 +150,7 @@ pub struct IdleRenderState<'a> {
     pub video_frame: Option<&'a VideoFrame>,
     pub render_mode: VideoRenderMode,
     pub color_precision: ColorPrecision,
+    pub spectrum: Option<[u8; SPECTRUM_BANDS]>,
     pub synced_lyrics: Option<(String, Option<String>)>,
 }
 
@@ -160,6 +162,7 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         video_frame,
         render_mode,
         color_precision,
+        spectrum,
         synced_lyrics,
     } = state;
     let has_synced_lyrics = synced_lyrics.is_some();
@@ -172,6 +175,8 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
     // Video always owns the complete terminal frame. Status, lyrics, and clock
     // are overlays and must never reduce its drawable cell area.
     let inner = area;
+    let show_spectrum = stage != IdleStage::Active && spectrum.is_some() && inner.height >= 8;
+    let spectrum_height = spectrum_height(inner);
 
     let seconds = position.as_secs_f32();
     for y in 0..inner.height {
@@ -219,9 +224,14 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             .saturating_add(4)
             .min(inner.width as usize) as u16;
         let height = if next_line.is_some() { 2 } else { 1 };
+        let bottom_padding = if show_spectrum {
+            spectrum_height + 3
+        } else {
+            2
+        };
         let lyrics_area = Rect::new(
             inner.x + inner.width.saturating_sub(content_width) / 2,
-            inner.bottom().saturating_sub(height + 2),
+            inner.bottom().saturating_sub(height + bottom_padding),
             content_width,
             height,
         );
@@ -256,9 +266,14 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
             position.as_secs() % 60
         );
         let width = label.chars().count().min(inner.width as usize) as u16;
+        let bottom_padding = if show_spectrum {
+            spectrum_height + 3
+        } else {
+            3
+        };
         let overlay = Rect::new(
             inner.x + inner.width.saturating_sub(width) / 2,
-            inner.y + inner.height.saturating_sub(3),
+            inner.bottom().saturating_sub(bottom_padding),
             width,
             1,
         );
@@ -270,17 +285,79 @@ pub fn draw_idle_mode(frame: &mut Frame, state: IdleRenderState<'_>) {
         );
     } else if !has_synced_lyrics && inner.width >= 8 && inner.height > 0 {
         let clock = format!("{}:{:02}", position.as_secs() / 60, position.as_secs() % 60);
-        let clock_area = Rect::new(
-            inner.right().saturating_sub(7),
-            inner.bottom().saturating_sub(1),
-            6,
-            1,
-        );
+        let clock_y = if show_spectrum {
+            inner
+                .bottom()
+                .saturating_sub(spectrum_height.saturating_add(2))
+        } else {
+            inner.bottom().saturating_sub(1)
+        };
+        let clock_area = Rect::new(inner.right().saturating_sub(7), clock_y, 6, 1);
         frame.render_widget(
             Paragraph::new(clock).style(Style::default().fg(Color::Gray).bg(Color::Black)),
             clock_area,
         );
     }
+
+    if show_spectrum && let Some(spectrum) = spectrum.as_ref() {
+        draw_spectrum(frame, inner, spectrum);
+    }
+}
+
+fn draw_spectrum(frame: &mut Frame, area: Rect, bands: &[u8; SPECTRUM_BANDS]) {
+    if area.width < 2 || area.height < 2 {
+        return;
+    }
+
+    let baseline = area.bottom() - 1;
+    let bar_color = Color::Rgb(35, 213, 127);
+    let baseline_color = Color::Rgb(18, 74, 51);
+    for x in 0..area.width {
+        if let Some(cell) = frame.buffer_mut().cell_mut((area.x + x, baseline)) {
+            cell.set_symbol("─")
+                .set_style(Style::default().fg(baseline_color).bg(Color::Black));
+        }
+    }
+
+    let max_height = usize::from(spectrum_height(area));
+    for x in (0..area.width).step_by(2) {
+        let level = interpolated_level(bands, x, area.width);
+        let half_rows = usize::from(level) * max_height * 2 / usize::from(u8::MAX);
+        let full_rows = half_rows / 2;
+        for row in 0..full_rows {
+            let y = baseline.saturating_sub(row as u16);
+            if let Some(cell) = frame.buffer_mut().cell_mut((area.x + x, y)) {
+                cell.set_symbol("▌")
+                    .set_style(Style::default().fg(bar_color).bg(Color::Black));
+            }
+        }
+        if half_rows % 2 == 1 {
+            let y = baseline.saturating_sub(full_rows as u16 + 1);
+            if let Some(cell) = frame.buffer_mut().cell_mut((area.x + x, y)) {
+                cell.set_symbol("▖")
+                    .set_style(Style::default().fg(bar_color).bg(Color::Black));
+            }
+        }
+    }
+}
+
+fn spectrum_height(area: Rect) -> u16 {
+    let available_height = area.height.saturating_sub(1);
+    if available_height == 0 {
+        return 0;
+    }
+    ((u32::from(area.height) * 18 + 50) / 100).clamp(1, u32::from(available_height)) as u16
+}
+
+fn interpolated_level(bands: &[u8; SPECTRUM_BANDS], x: u16, width: u16) -> u8 {
+    if width <= 1 {
+        return bands[0];
+    }
+    let position = f32::from(x) * (SPECTRUM_BANDS - 1) as f32 / f32::from(width - 1);
+    let low = position.floor() as usize;
+    let high = (low + 1).min(SPECTRUM_BANDS - 1);
+    let fraction = position - low as f32;
+    (f32::from(bands[low]) * (1.0 - fraction) + f32::from(bands[high]) * fraction).round() as u8
 }
 
 pub fn draw_video_frame(
@@ -375,8 +452,22 @@ fn pixel_color(x: u16, y: u16, area: Rect, time: f32) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorPrecision, VideoRenderMode};
+    use super::{ColorPrecision, VideoRenderMode, interpolated_level, spectrum_height};
+    use ratatui::layout::Rect;
     use ratatui::style::Color;
+
+    #[test]
+    fn spectrum_overlay_uses_eighteen_percent_of_visualizer_height() {
+        assert_eq!(spectrum_height(Rect::new(0, 0, 80, 24)), 4);
+        assert_eq!(spectrum_height(Rect::new(0, 0, 120, 50)), 9);
+    }
+
+    #[test]
+    fn spectrum_interpolates_between_frequency_bands() {
+        let mut bands = [0; super::SPECTRUM_BANDS];
+        bands[super::SPECTRUM_BANDS / 2] = 255;
+        assert_eq!(interpolated_level(&bands, 1, 3), 128);
+    }
 
     #[test]
     fn cycles_through_all_video_render_modes() {

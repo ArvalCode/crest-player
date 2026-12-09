@@ -1,3 +1,4 @@
+use crate::audio_spectrum::{AudioPipeline, SPECTRUM_BANDS};
 #[cfg(feature = "casting")]
 use crate::casting::{CastTarget, Caster};
 use crate::security::{external_command, sanitize_display_text_limited, valid_media_url};
@@ -24,6 +25,7 @@ pub struct Player {
     stream_durations: HashMap<String, Duration>,
     audio_retry_at: Option<Instant>,
     audio_reconnected_at: Option<Instant>,
+    audio_pipeline: Option<AudioPipeline>,
     cast_clock_calibrated: bool,
     #[cfg(feature = "casting")]
     caster: Caster,
@@ -45,6 +47,7 @@ impl Player {
             stream_durations: HashMap::new(),
             audio_retry_at: None,
             audio_reconnected_at: None,
+            audio_pipeline: None,
             cast_clock_calibrated: false,
             #[cfg(feature = "casting")]
             caster: Caster::new(),
@@ -113,17 +116,12 @@ impl Player {
             self.last_temp_file = None;
         }
 
-        let mut command = self.audio_clock_command(&play_path, None);
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(child) = child else {
+        let Ok((child, audio_pipeline)) = self.start_audio(&play_path, None) else {
             self.status = "Unable to start ffplay".to_string();
             return;
         };
         self.child = Some(child);
+        self.audio_pipeline = audio_pipeline;
         self.current_path = Some(play_path.clone());
         self.title = Some(title.to_string());
         self.last_finished_title = None;
@@ -216,6 +214,16 @@ impl Player {
                 .arg("-STOP")
                 .arg(child.id().to_string())
                 .status();
+            if let Some(decoder) = self
+                .audio_pipeline
+                .as_ref()
+                .and_then(AudioPipeline::decoder_id)
+            {
+                let _ = external_command("kill")
+                    .arg("-STOP")
+                    .arg(decoder.to_string())
+                    .status();
+            }
             self.status = "Paused".to_string();
             if let Some(started) = self.playback_started.take() {
                 self.elapsed_before_start += started.elapsed();
@@ -230,6 +238,16 @@ impl Player {
                 .arg("-CONT")
                 .arg(child.id().to_string())
                 .status();
+            if let Some(decoder) = self
+                .audio_pipeline
+                .as_ref()
+                .and_then(AudioPipeline::decoder_id)
+            {
+                let _ = external_command("kill")
+                    .arg("-CONT")
+                    .arg(decoder.to_string())
+                    .status();
+            }
             self.status = "Playing".to_string();
             self.playback_started = Some(Instant::now());
             #[cfg(feature = "casting")]
@@ -243,6 +261,7 @@ impl Player {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.stop_audio_pipeline();
         self.status = "Stopped".to_string();
         self.title = None;
         self.current_path = None;
@@ -299,6 +318,7 @@ impl Player {
             match child.try_wait() {
                 Ok(Some(exit_status)) if exit_status.success() && self.reached_expected_end() => {
                     self.child = None;
+                    self.stop_audio_pipeline();
                     self.status = "Stopped".to_string();
                     self.last_finished_title = self.title.take();
                     if let Some(path) = self.current_path.take() {
@@ -319,6 +339,7 @@ impl Player {
                 }
                 Ok(Some(_)) | Err(_) => {
                     self.child = None;
+                    self.stop_audio_pipeline();
                     if let Some(started) = self.playback_started.take() {
                         self.elapsed_before_start += started.elapsed();
                     }
@@ -385,15 +406,10 @@ impl Player {
             return false;
         };
         let seek = format!("{:.3}", self.elapsed_before_start.as_secs_f64());
-        let mut command = self.audio_clock_command(&path, Some(&seek));
-        match command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
+        match self.start_audio(&path, Some(&seek)) {
+            Ok((child, audio_pipeline)) => {
                 self.child = Some(child);
+                self.audio_pipeline = audio_pipeline;
                 self.title = Some(title);
                 self.status = "Reconnecting audio...".to_string();
                 self.playback_started = Some(Instant::now());
@@ -452,15 +468,18 @@ impl Player {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.stop_audio_pipeline();
         let target_string = format!("{target:.3}");
-        let mut command = self.audio_clock_command(&path, Some(&target_string));
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok();
-        self.child = child;
+        match self.start_audio(&path, Some(&target_string)) {
+            Ok((child, audio_pipeline)) => {
+                self.child = Some(child);
+                self.audio_pipeline = audio_pipeline;
+            }
+            Err(_) => {
+                self.child = None;
+                self.audio_pipeline = None;
+            }
+        }
         self.current_path = Some(path);
         self.title = Some(title);
         self.elapsed_before_start = Duration::from_secs_f64(target);
@@ -519,6 +538,116 @@ impl Player {
         #[cfg(not(feature = "casting"))]
         {
             false
+        }
+    }
+
+    pub fn spectrum_levels(&self) -> Option<[u8; SPECTRUM_BANDS]> {
+        self.audio_pipeline.as_ref().and_then(AudioPipeline::levels)
+    }
+
+    pub fn set_spectrum_enabled(&self, enabled: bool) {
+        if let Some(pipeline) = &self.audio_pipeline {
+            pipeline.set_enabled(enabled);
+        }
+    }
+
+    fn start_audio(
+        &self,
+        path: &str,
+        seek: Option<&str>,
+    ) -> std::io::Result<(Child, Option<AudioPipeline>)> {
+        if self.casting_active() {
+            let mut command = self.audio_clock_command(path, seek);
+            let child = command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            return Ok((child, None));
+        }
+
+        let mut decoder = external_command("ffmpeg");
+        decoder.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
+        if let Some(seek) = seek {
+            decoder.args(["-ss", seek]);
+        }
+        if valid_media_url(path) {
+            decoder.args([
+                "-rw_timeout",
+                STREAM_READ_TIMEOUT_MICROS,
+                "-reconnect",
+                "1",
+                "-reconnect_at_eof",
+                "1",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_on_network_error",
+                "1",
+                "-reconnect_on_http_error",
+                "4xx,5xx",
+                "-reconnect_delay_max",
+                "15",
+            ]);
+        }
+        decoder.args([
+            "-re",
+            "-i",
+            path,
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+            "-acodec",
+            "pcm_s16le",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ]);
+        let decoder = decoder
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+
+        let mut output = external_command("ffplay");
+        output.args([
+            "-nodisp",
+            "-autoexit",
+            "-sync",
+            "audio",
+            "-f",
+            "s16le",
+            "-ar",
+            "44100",
+            "-ch_layout",
+            "stereo",
+            "-i",
+            "pipe:0",
+        ]);
+        let output = match output
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(output) => output,
+            Err(error) => {
+                let mut decoder = decoder;
+                let _ = decoder.kill();
+                let _ = decoder.wait();
+                return Err(error);
+            }
+        };
+        let (output, pipeline) = AudioPipeline::from_processes(decoder, output)?;
+        Ok((output, Some(pipeline)))
+    }
+
+    fn stop_audio_pipeline(&mut self) {
+        if let Some(mut pipeline) = self.audio_pipeline.take() {
+            pipeline.stop();
         }
     }
 

@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 pub const HOME_OPTION_COUNT: usize = 4;
-pub const SETTINGS_OPTION_COUNT: usize = 14;
+pub const SETTINGS_OPTION_COUNT: usize = 15;
 pub const DELETE_MEDIA_SETTING: usize = SETTINGS_OPTION_COUNT - 3;
 pub const RESET_WALLPAPER_SETTING: usize = SETTINGS_OPTION_COUNT - 2;
 pub const REMOVE_APPLICATION_SETTING: usize = SETTINGS_OPTION_COUNT - 1;
@@ -17,6 +17,7 @@ pub struct StartupScreenState<'a> {
     pub page: (bool, usize),
     pub lyric_settings: (bool, bool, bool),
     pub video_settings: (bool, VideoRenderMode, ColorPrecision, u16, bool),
+    pub spectrum_visualizer_enabled: bool,
     pub autoplay_enabled: bool,
     pub discord_presence_enabled: bool,
     pub discord_presence_configured: bool,
@@ -32,6 +33,7 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
         page,
         lyric_settings,
         video_settings,
+        spectrum_visualizer_enabled,
         autoplay_enabled,
         discord_presence_enabled,
         discord_presence_configured,
@@ -161,6 +163,14 @@ pub fn draw_startup_screen(f: &mut ratatui::Frame, state: StartupScreenState<'_>
                     "Hardware Acceleration: OFF"
                 },
                 "Try hardware video decoding, with automatic software fallback.",
+            ),
+            (
+                if spectrum_visualizer_enabled {
+                    "Audio Spectrum: ON"
+                } else {
+                    "Audio Spectrum: OFF"
+                },
+                "Overlay a smooth live frequency spectrum along the bottom of idle video.",
             ),
             (
                 if autoplay_enabled {
