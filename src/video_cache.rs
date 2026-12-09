@@ -109,7 +109,7 @@ fn build_video_cache_inner(options: CacheBuildOptions<'_>) -> io::Result<()> {
         cancelled,
     } = options;
     let filter = format!(
-        "fps={fps}:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
+        "fps={fps}:round=near,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}"
     );
     let keyframe_interval = u32::from(fps) * 10;
     let keyframe_interval = keyframe_interval.to_string();
