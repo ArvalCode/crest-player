@@ -558,12 +558,19 @@ impl Player {
     ) -> std::io::Result<(Child, Option<AudioPipeline>)> {
         if self.casting_active() {
             let mut command = self.audio_clock_command(path, seek);
-            let child = command
+            let mut child = command
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()?;
-            return Ok((child, None));
+            let Some(pcm) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::other(
+                    "FFmpeg did not provide a PCM output pipe",
+                ));
+            };
+            return Ok((child, Some(AudioPipeline::from_reader(pcm))));
         }
 
         let mut decoder = external_command("ffmpeg");
@@ -653,9 +660,8 @@ impl Player {
 
     fn audio_clock_command(&self, path: &str, seek: Option<&str>) -> std::process::Command {
         if self.casting_active() {
-            // Casting must not depend on a working local audio device. Decode at
-            // input speed into FFmpeg's null muxer to retain timing, queue
-            // progression, seeking, lyrics, and video synchronization.
+            // Casting must not depend on a working local audio device. Send PCM
+            // to the spectrum analyzer, which discards it after measuring levels.
             let mut command = external_command("ffmpeg");
             command.args(["-nostdin", "-loglevel", "error"]);
             if let Some(seek) = seek {
@@ -679,7 +685,23 @@ impl Player {
                     "15",
                 ]);
             }
-            command.args(["-re", "-i", path, "-map", "0:a:0", "-f", "null", "-"]);
+            command.args([
+                "-re",
+                "-i",
+                path,
+                "-map",
+                "0:a:0",
+                "-vn",
+                "-ac",
+                "2",
+                "-ar",
+                "44100",
+                "-acodec",
+                "pcm_s16le",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ]);
             command
         } else {
             let mut command = external_command("ffplay");

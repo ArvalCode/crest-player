@@ -24,6 +24,25 @@ pub struct AudioPipeline {
 }
 
 impl AudioPipeline {
+    pub fn from_reader<R>(pcm: R) -> Self
+    where
+        R: Read + Send + 'static,
+    {
+        let levels = Arc::new(Mutex::new([0; SPECTRUM_BANDS]));
+        let enabled = Arc::new(AtomicBool::new(false));
+        let worker_levels = Arc::clone(&levels);
+        let worker_enabled = Arc::clone(&enabled);
+        let pump = std::thread::spawn(move || {
+            pump_pcm(pcm, io::sink(), worker_levels, worker_enabled);
+        });
+        Self {
+            decoder: None,
+            pump: Some(pump),
+            levels,
+            enabled,
+        }
+    }
+
     pub fn from_processes(mut decoder: Child, mut output: Child) -> io::Result<(Child, Self)> {
         let Some(decoder_stdout) = decoder.stdout.take() else {
             let _ = decoder.kill();
