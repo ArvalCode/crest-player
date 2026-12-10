@@ -79,6 +79,30 @@ fn airplay_launcher_path() -> Option<std::path::PathBuf> {
     })
 }
 
+fn sonos_command(name: &str) -> std::process::Command {
+    let path = external_command_path(name).or_else(|| {
+        let home = dirs::home_dir()?;
+        #[cfg(windows)]
+        let candidates = [
+            home.join(format!(".local/bin/{name}.exe")),
+            home.join(format!(
+                ".local/share/pipx/venvs/soco-cli/Scripts/{name}.exe"
+            )),
+        ];
+        #[cfg(not(windows))]
+        let candidates = [
+            home.join(format!(".local/bin/{name}")),
+            home.join(format!(".local/share/pipx/venvs/soco-cli/bin/{name}")),
+        ];
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .and_then(|candidate| candidate.canonicalize().ok())
+    });
+    path.map(std::process::Command::new)
+        .unwrap_or_else(|| external_command(name))
+}
+
 fn select_airplay_device(command: &mut std::process::Command, device: &str) {
     if device.parse::<IpAddr>().is_ok() {
         command.args(["-s", device]);
@@ -444,13 +468,13 @@ fn discover_sonos(cancelled: &AtomicBool) -> (Vec<CastDevice>, Option<String>) {
         Err(message) => return (Vec::new(), Some(message)),
     };
     // Refresh SoCo-CLI's cache, then parse its stable human-readable table.
-    let mut discovery = external_command("sonos-discover");
+    let mut discovery = sonos_command("sonos-discover");
     discovery.args(["-t", "32", "-n", "0.25"]);
     let _ = bounded_output(discovery, DISCOVERY_OUTPUT_LIMIT);
     if cancelled.load(Ordering::Acquire) {
         return (Vec::new(), notice);
     }
-    let mut command = external_command("sonos-discover");
+    let mut command = sonos_command("sonos-discover");
     command.arg("-p");
     let Ok(output) = bounded_output(command, DISCOVERY_OUTPUT_LIMIT) else {
         return (Vec::new(), notice);
@@ -462,7 +486,11 @@ fn discover_sonos(cancelled: &AtomicBool) -> (Vec<CastDevice>, Option<String>) {
 }
 
 fn command_works(name: &str, arguments: &[&str]) -> bool {
-    let mut command = external_command(name);
+    let mut command = if name == "sonos" || name == "sonos-discover" {
+        sonos_command(name)
+    } else {
+        external_command(name)
+    };
     command.args(arguments);
     bounded_output(command, 16 * 1024)
         .map(|output| output.status.success())
@@ -939,7 +967,7 @@ impl CastSession {
                 command
             }
             CastTarget::Sonos(device) => {
-                let mut command = external_command("sonos");
+                let mut command = sonos_command("sonos");
                 if valid_media_url(path) {
                     let speaker = device.parse::<Ipv4Addr>().map_err(|_| {
                         "Select Sonos from Settings → Speakers before streaming.".to_string()
@@ -1000,7 +1028,7 @@ fn control_command(
             command
         }
         CastTarget::Sonos(device) => {
-            let mut command = external_command("sonos");
+            let mut command = sonos_command("sonos");
             if let Some(position) = position {
                 let total = position.as_secs();
                 let timestamp = format!(
@@ -1039,7 +1067,7 @@ fn volume_commands(targets: &[CastTarget], volume: u8) -> Vec<std::process::Comm
                 commands.push(command);
             }
             CastTarget::Sonos(device) => {
-                let mut command = external_command("sonos");
+                let mut command = sonos_command("sonos");
                 command.args(["-l", device, "volume", &volume.to_string()]);
                 commands.push(command);
             }
